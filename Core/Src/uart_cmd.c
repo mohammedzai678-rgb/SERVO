@@ -1,7 +1,8 @@
 /**
  * @file    uart_cmd.c
- * @brief   Interrupt-driven UART RX ring buffer and ASCII command parser.
- *          See uart_cmd.h for the command list.
+ * @brief   Interrupt-driven multi-UART RX ring buffer and ASCII command parser.
+ *          Accepts commands simultaneously from USB ST-LINK (USART2) and
+ *          ESP32 Wireless Bridge (USART1 on D8/D2), replying on the same port.
  */
 
 #include "uart_cmd.h"
@@ -12,42 +13,45 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* -------------------------------------------------------------------------- */
-/* Module state                                                               */
-/* -------------------------------------------------------------------------- */
-static UART_HandleTypeDef *s_huart   = NULL;
-static uint8_t             s_rx_byte = 0U;
+typedef struct {
+    UART_HandleTypeDef *huart;
+    uint8_t             rx_byte;
+    volatile uint8_t    ring[UART_CMD_RX_BUF_SIZE];
+    volatile uint16_t   head;
+    volatile uint16_t   tail;
+    char                line[UART_CMD_LINE_MAX_LEN];
+    uint16_t            line_len;
+    bool                overflow;
+} uart_port_t;
 
-/* Single-producer (ISR) / single-consumer (main loop) ring buffer */
-static volatile uint8_t  s_ring[UART_CMD_RX_BUF_SIZE];
-static volatile uint16_t s_ring_head = 0U;
-static volatile uint16_t s_ring_tail = 0U;
-
-static char     s_line[UART_CMD_LINE_MAX_LEN];
-static uint16_t s_line_len      = 0U;
-static bool     s_line_overflow = false;
-
-/* Speed used for all UART-commanded moves (changed with "V<dps>") */
-static float s_speed_dps = UART_CMD_DEFAULT_SPEED_DPS;
+static uart_port_t s_ports[UART_CMD_MAX_PORTS];
+static uint32_t    s_num_ports = 0U;
+static float       s_speed_dps = UART_CMD_DEFAULT_SPEED_DPS;
 
 /* -------------------------------------------------------------------------- */
 /* Local helpers                                                              */
 /* -------------------------------------------------------------------------- */
-static void send_reply(const char *msg)
+static uart_port_t *find_port(UART_HandleTypeDef *huart)
 {
-    if (s_huart == NULL) {
-        return;
+    for (uint32_t i = 0U; i < s_num_ports; i++) {
+        if (s_ports[i].huart == huart) {
+            return &s_ports[i];
+        }
     }
-    HAL_UART_Transmit(s_huart, (const uint8_t *)msg, (uint16_t)strlen(msg), 50U);
+    return NULL;
 }
 
-static void reply_ok(void)  { send_reply("OK\r\n"); }
-static void reply_err(void) { send_reply("ERR\r\n"); }
+static void send_reply(UART_HandleTypeDef *huart, const char *msg)
+{
+    if (huart == NULL) {
+        return;
+    }
+    HAL_UART_Transmit(huart, (const uint8_t *)msg, (uint16_t)strlen(msg), 50U);
+}
 
-/**
- * @brief  Parse an unsigned decimal integer from *pp, advancing *pp past it.
- * @return true if at least one digit was read and the value is <= max_val.
- */
+static void reply_ok(UART_HandleTypeDef *huart)  { send_reply(huart, "OK\r\n"); }
+static void reply_err(UART_HandleTypeDef *huart) { send_reply(huart, "ERR\r\n"); }
+
 static bool parse_uint(const char **pp, long max_val, long *out)
 {
     const char *p = *pp;
@@ -67,7 +71,6 @@ static bool parse_uint(const char **pp, long max_val, long *out)
     return true;
 }
 
-/** @brief  Parse a whole-string angle "0".."180" with nothing after it. */
 static bool parse_angle_arg(const char *str, long *out_angle)
 {
     const char *p = str;
@@ -89,40 +92,38 @@ static bool str_ieq(const char *a, const char *b)
     return (*a == '\0' && *b == '\0');
 }
 
-/** @brief  Single-servo angle command helper for B/S/E/G. */
-static void cmd_single(servo_id_t id, const char *arg)
+static void cmd_single(UART_HandleTypeDef *huart, servo_id_t id, const char *arg)
 {
     long angle = 0L;
     if (!parse_angle_arg(arg, &angle)) {
-        reply_err();
+        reply_err(huart);
         return;
     }
     servo_demo_stop();
     servo_move_smooth(id, (float)angle, s_speed_dps);
-    reply_ok();
+    reply_ok(huart);
 }
 
-/** @brief  "A<b>,<s>,<e>,<c>": move all four servos at once. */
-static void cmd_all(const char *arg)
+static void cmd_all(UART_HandleTypeDef *huart, const char *arg)
 {
     long vals[SERVO_COUNT];
     const char *p = arg;
 
     for (uint32_t i = 0U; i < (uint32_t)SERVO_COUNT; i++) {
         if (!parse_uint(&p, 180L, &vals[i])) {
-            reply_err();
+            reply_err(huart);
             return;
         }
         if (i < ((uint32_t)SERVO_COUNT - 1U)) {
             if (*p != ',') {
-                reply_err();
+                reply_err(huart);
                 return;
             }
             p++;
         }
     }
     if (*p != '\0') {
-        reply_err();
+        reply_err(huart);
         return;
     }
 
@@ -130,11 +131,10 @@ static void cmd_all(const char *arg)
     for (uint32_t i = 0U; i < (uint32_t)SERVO_COUNT; i++) {
         servo_move_smooth((servo_id_t)i, (float)vals[i], s_speed_dps);
     }
-    reply_ok();
+    reply_ok(huart);
 }
 
-/** @brief  "?": report current angles as "P<b>,<s>,<e>,<c>". */
-static void cmd_query(void)
+static void cmd_query(UART_HandleTypeDef *huart)
 {
     char buf[40];
     snprintf(buf, sizeof(buf), "P%d,%d,%d,%d\r\n",
@@ -142,16 +142,16 @@ static void cmd_query(void)
              (int)(servo_get_angle(SERVO_SHOULDER) + 0.5f),
              (int)(servo_get_angle(SERVO_ELBOW) + 0.5f),
              (int)(servo_get_angle(SERVO_CLAW) + 0.5f));
-    send_reply(buf);
-    reply_ok();
+    send_reply(huart, buf);
+    reply_ok(huart);
 }
 
-static void execute_line(const char *line)
+static void execute_line(UART_HandleTypeDef *huart, const char *line)
 {
     if (str_ieq(line, "STOP") || str_ieq(line, "X")) {
         servo_demo_stop();
         servo_stop_all();
-        reply_ok();
+        reply_ok(huart);
         return;
     }
 
@@ -159,23 +159,23 @@ static void execute_line(const char *line)
     const char *arg = &line[1];
 
     switch (cmd) {
-    case 'B': cmd_single(SERVO_BASE, arg);     break;
-    case 'S': cmd_single(SERVO_SHOULDER, arg); break;
-    case 'E': cmd_single(SERVO_ELBOW, arg);    break;
-    case 'G': cmd_single(SERVO_CLAW, arg);     break;
-    case 'A': cmd_all(arg);                    break;
+    case 'B': cmd_single(huart, SERVO_BASE, arg);     break;
+    case 'S': cmd_single(huart, SERVO_SHOULDER, arg); break;
+    case 'E': cmd_single(huart, SERVO_ELBOW, arg);    break;
+    case 'G': cmd_single(huart, SERVO_CLAW, arg);     break;
+    case 'A': cmd_all(huart, arg);                    break;
 
     case 'C':
         if (strcmp(arg, "0") == 0) {
             servo_demo_stop();
             servo_move_smooth(SERVO_CLAW, SERVO_CLAW_CLOSED_DEG, s_speed_dps);
-            reply_ok();
+            reply_ok(huart);
         } else if (strcmp(arg, "1") == 0) {
             servo_demo_stop();
             servo_move_smooth(SERVO_CLAW, SERVO_CLAW_OPEN_DEG, s_speed_dps);
-            reply_ok();
+            reply_ok(huart);
         } else {
-            reply_err();
+            reply_err(huart);
         }
         break;
 
@@ -184,45 +184,45 @@ static void execute_line(const char *line)
         const char *p = arg;
         if (parse_uint(&p, (long)UART_CMD_MAX_SPEED_DPS, &speed) && *p == '\0' && speed > 0L) {
             s_speed_dps = (float)speed;
-            reply_ok();
+            reply_ok(huart);
         } else {
-            reply_err();
+            reply_err(huart);
         }
         break;
     }
 
     case 'H':
         if (*arg != '\0') {
-            reply_err();
+            reply_err(huart);
             return;
         }
         servo_demo_stop();
         servo_home(SERVO_HOME_SPEED_DPS);
-        reply_ok();
+        reply_ok(huart);
         break;
 
     case 'D':
         if (strcmp(arg, "1") == 0) {
             servo_demo_start();
-            reply_ok();
+            reply_ok(huart);
         } else if (strcmp(arg, "0") == 0) {
             servo_demo_stop();
-            reply_ok();
+            reply_ok(huart);
         } else {
-            reply_err();
+            reply_err(huart);
         }
         break;
 
     case '?':
         if (*arg != '\0') {
-            reply_err();
+            reply_err(huart);
             return;
         }
-        cmd_query();
+        cmd_query(huart);
         break;
 
     default:
-        reply_err();
+        reply_err(huart);
         break;
     }
 }
@@ -232,46 +232,52 @@ static void execute_line(const char *line)
 /* -------------------------------------------------------------------------- */
 void uart_cmd_init(UART_HandleTypeDef *huart)
 {
-    s_huart         = huart;
-    s_ring_head     = 0U;
-    s_ring_tail     = 0U;
-    s_line_len      = 0U;
-    s_line_overflow = false;
-    s_speed_dps     = UART_CMD_DEFAULT_SPEED_DPS;
+    s_num_ports = 0U;
+    s_speed_dps = UART_CMD_DEFAULT_SPEED_DPS;
+    uart_cmd_add_port(huart);
+}
 
-    if (s_huart != NULL) {
-        HAL_UART_Receive_IT(s_huart, &s_rx_byte, 1U);
+void uart_cmd_add_port(UART_HandleTypeDef *huart)
+{
+    if (huart == NULL || s_num_ports >= UART_CMD_MAX_PORTS || find_port(huart) != NULL) {
+        return;
     }
+    uart_port_t *port = &s_ports[s_num_ports++];
+    memset((void *)port, 0, sizeof(*port));
+    port->huart = huart;
+    HAL_UART_Receive_IT(huart, &port->rx_byte, 1U);
 }
 
 void uart_cmd_process(void)
 {
-    while (s_ring_tail != s_ring_head) {
-        uint8_t ch = s_ring[s_ring_tail];
-        s_ring_tail = (uint16_t)((s_ring_tail + 1U) & (UART_CMD_RX_BUF_SIZE - 1U));
+    for (uint32_t i = 0U; i < s_num_ports; i++) {
+        uart_port_t *port = &s_ports[i];
+        while (port->tail != port->head) {
+            uint8_t ch = port->ring[port->tail];
+            port->tail = (uint16_t)((port->tail + 1U) & (UART_CMD_RX_BUF_SIZE - 1U));
 
-        /* Ignore CR so both "\n" and "\r\n" line endings work. */
-        if (ch == '\r') {
-            continue;
-        }
-
-        if (ch == '\n') {
-            if (s_line_overflow) {
-                reply_err();
-            } else if (s_line_len > 0U) {
-                s_line[s_line_len] = '\0';
-                execute_line(s_line);
+            if (ch == '\r') {
+                continue;
             }
-            s_line_len      = 0U;
-            s_line_overflow = false;
-            continue;
-        }
 
-        if (!s_line_overflow) {
-            if (s_line_len < (UART_CMD_LINE_MAX_LEN - 1U)) {
-                s_line[s_line_len++] = (char)ch;
-            } else {
-                s_line_overflow = true;
+            if (ch == '\n') {
+                if (port->overflow) {
+                    reply_err(port->huart);
+                } else if (port->line_len > 0U) {
+                    port->line[port->line_len] = '\0';
+                    execute_line(port->huart, port->line);
+                }
+                port->line_len = 0U;
+                port->overflow = false;
+                continue;
+            }
+
+            if (!port->overflow) {
+                if (port->line_len < (UART_CMD_LINE_MAX_LEN - 1U)) {
+                    port->line[port->line_len++] = (char)ch;
+                } else {
+                    port->overflow = true;
+                }
             }
         }
     }
@@ -279,27 +285,27 @@ void uart_cmd_process(void)
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
-    if (huart != s_huart) {
+    uart_port_t *port = find_port(huart);
+    if (port == NULL) {
         return;
     }
 
-    uint16_t next_head = (uint16_t)((s_ring_head + 1U) & (UART_CMD_RX_BUF_SIZE - 1U));
-    if (next_head != s_ring_tail) {
-        s_ring[s_ring_head] = s_rx_byte;
-        s_ring_head = next_head;
+    uint16_t next_head = (uint16_t)((port->head + 1U) & (UART_CMD_RX_BUF_SIZE - 1U));
+    if (next_head != port->tail) {
+        port->ring[port->head] = port->rx_byte;
+        port->head = next_head;
     }
 
-    /* Re-arm single-byte interrupt reception. */
-    HAL_UART_Receive_IT(s_huart, &s_rx_byte, 1U);
+    HAL_UART_Receive_IT(huart, &port->rx_byte, 1U);
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
-    if (huart != s_huart) {
+    uart_port_t *port = find_port(huart);
+    if (port == NULL) {
         return;
     }
 
-    /* Recover reception after framing/overrun/noise errors. */
     __HAL_UART_CLEAR_OREFLAG(huart);
-    HAL_UART_Receive_IT(s_huart, &s_rx_byte, 1U);
+    HAL_UART_Receive_IT(huart, &port->rx_byte, 1U);
 }

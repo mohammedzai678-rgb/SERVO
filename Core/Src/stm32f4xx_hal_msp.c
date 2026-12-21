@@ -1,6 +1,7 @@
 /**
  * @file    stm32f4xx_hal_msp.c
- * @brief   MSP initialization for TIM2, TIM3, TIM4, and USART2 on NUCLEO-F4xxRE.
+ * @brief   MSP initialization for TIM2, TIM3, TIM4, USART1 (ESP32), and
+ *          USART2 (ST-LINK USB VCP) on NUCLEO-F401RE / NUCLEO-F446RE.
  */
 
 #include "main.h"
@@ -80,14 +81,28 @@ void HAL_UART_MspInit(UART_HandleTypeDef *huart)
 {
     GPIO_InitTypeDef GPIO_InitStruct = {0};
 
-    if (huart->Instance == USART2) {
+    if (huart->Instance == USART1) {
+        /* ESP32 wireless bridge: D8 = PA9 (USART1_TX), D2 = PA10 (USART1_RX) */
+        __HAL_RCC_USART1_CLK_ENABLE();
+        __HAL_RCC_GPIOA_CLK_ENABLE();
+
+        GPIO_InitStruct.Pin       = ESP_TX_Pin | ESP_RX_Pin;
+        GPIO_InitStruct.Mode      = GPIO_MODE_AF_PP;
+        GPIO_InitStruct.Pull      = GPIO_PULLUP; /* Idle-high if ESP32 unplugged */
+        GPIO_InitStruct.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
+        GPIO_InitStruct.Alternate = GPIO_AF7_USART1;
+        HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+        HAL_NVIC_SetPriority(USART1_IRQn, 1, 0);
+        HAL_NVIC_EnableIRQ(USART1_IRQn);
+    } else if (huart->Instance == USART2) {
+        /* ST-LINK USB VCP: PA2 (USART2_TX), PA3 (USART2_RX) */
         __HAL_RCC_USART2_CLK_ENABLE();
         __HAL_RCC_GPIOA_CLK_ENABLE();
 
-        /* PA2 -> USART2_TX, PA3 -> USART2_RX (ST-LINK VCP) */
         GPIO_InitStruct.Pin       = USART_TX_Pin | USART_RX_Pin;
         GPIO_InitStruct.Mode      = GPIO_MODE_AF_PP;
-        GPIO_InitStruct.Pull      = GPIO_NOPULL;
+        GPIO_InitStruct.Pull      = GPIO_PULLUP;
         GPIO_InitStruct.Speed     = GPIO_SPEED_FREQ_VERY_HIGH;
         GPIO_InitStruct.Alternate = GPIO_AF7_USART2;
         HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
@@ -99,7 +114,11 @@ void HAL_UART_MspInit(UART_HandleTypeDef *huart)
 
 void HAL_UART_MspDeInit(UART_HandleTypeDef *huart)
 {
-    if (huart->Instance == USART2) {
+    if (huart->Instance == USART1) {
+        __HAL_RCC_USART1_CLK_DISABLE();
+        HAL_GPIO_DeInit(GPIOA, ESP_TX_Pin | ESP_RX_Pin);
+        HAL_NVIC_DisableIRQ(USART1_IRQn);
+    } else if (huart->Instance == USART2) {
         __HAL_RCC_USART2_CLK_DISABLE();
         HAL_GPIO_DeInit(GPIOA, USART_TX_Pin | USART_RX_Pin);
         HAL_NVIC_DisableIRQ(USART2_IRQn);

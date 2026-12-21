@@ -1,6 +1,7 @@
 /**
  * @file    uart_cmd.h
- * @brief   Interrupt-driven UART command parser over USART2 (115200 8N1).
+ * @brief   Interrupt-driven dual-UART command parser (115200 8N1) for both
+ *          USART2 (USB ST-LINK VCP) and USART1 (ESP32 Wi-Fi/BT bridge on D8/D2).
  *
  * Newline-terminated, case-insensitive commands (reply "OK" or "ERR"):
  *   B<0-180>            Base angle
@@ -14,7 +15,6 @@
  *   D1 / D0             Start / stop the pick-and-place demo
  *   STOP or X           Stop demo and freeze all servos where they are
  *   ?                   Report angles: "P<b>,<s>,<e>,<c>" then "OK"
- * Angles outside a servo's safe limits are clamped by the servo driver.
  */
 
 #ifndef UART_CMD_H
@@ -26,17 +26,21 @@ extern "C" {
 
 #include "stm32f4xx_hal.h"
 
-#define UART_CMD_DEFAULT_SPEED_DPS  90.0f   /* Default speed for UART moves   */
-#define UART_CMD_MAX_SPEED_DPS      720.0f  /* Upper bound accepted by "V"    */
-#define UART_CMD_RX_BUF_SIZE        256U    /* Ring buffer size (power of 2)  */
-#define UART_CMD_LINE_MAX_LEN       40U     /* Max characters per command     */
+#define UART_CMD_MAX_PORTS          2U      /* USB VCP (USART2) + ESP32 (USART1) */
+#define UART_CMD_DEFAULT_SPEED_DPS  90.0f   /* Default speed for UART moves      */
+#define UART_CMD_MAX_SPEED_DPS      720.0f  /* Upper bound accepted by "V"       */
+#define UART_CMD_RX_BUF_SIZE        256U    /* Ring buffer size (power of 2)     */
+#define UART_CMD_LINE_MAX_LEN       40U     /* Max characters per command        */
 
-/** @brief  Bind the UART handle and arm interrupt-driven 1-byte receive. */
+/** @brief  Reset command parser and register primary UART (e.g. USART2 USB). */
 void uart_cmd_init(UART_HandleTypeDef *huart);
 
+/** @brief  Register an additional UART (e.g. USART1 ESP32 wireless bridge). */
+void uart_cmd_add_port(UART_HandleTypeDef *huart);
+
 /**
- * @brief  Drain the RX ring buffer, parse complete lines, run commands and
- *         reply. Call continuously from the main loop.
+ * @brief  Drain all registered UART RX ring buffers, parse complete lines,
+ *         execute commands, and reply on the originating UART.
  */
 void uart_cmd_process(void);
 
