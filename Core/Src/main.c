@@ -68,13 +68,12 @@ int main(void)
     MX_TIM4_Init();
 
     /* USER CODE BEGIN 2 */
-    /* Initialize servo timers (computes APB1 timer clock & sets 1 MHz tick),
-     * register both USB UART (USART2) and ESP32 wireless UART (USART1),
-     * and move slowly to the home pose. */
+    /* Initialize servo timers (computes APB1 timer clock & sets 1 MHz tick)
+     * and register USB UART (USART2) + ESP32 wireless UART (USART1).
+     * Motors stay calm & de-energized on boot until explicitly commanded. */
     servo_init(&htim2, &htim3, &htim4);
     uart_cmd_init(&huart2);
     uart_cmd_add_port(&huart1);
-    servo_home(SERVO_HOME_SPEED_DPS);
     /* USER CODE END 2 */
 
     /* Infinite loop */
@@ -112,7 +111,7 @@ static void poll_user_button(void)
         /* Toggle demo loop on falling edge (button press). */
         if (stable_state == GPIO_PIN_RESET) {
             if (servo_demo_is_running()) {
-                servo_demo_stop();
+                servo_stop_all();
             } else {
                 servo_demo_start();
             }
@@ -329,6 +328,14 @@ static void MX_GPIO_Init(void)
     GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
     HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
+
+    /* Configure onboard green LED LD2 (PA5) for live command/motion feedback. */
+    HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);
+    GPIO_InitStruct.Pin   = LD2_Pin;
+    GPIO_InitStruct.Mode  = GPIO_MODE_OUTPUT_PP;
+    GPIO_InitStruct.Pull  = GPIO_NOPULL;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(LD2_GPIO_Port, &GPIO_InitStruct);
 }
 
 void Error_Handler(void)

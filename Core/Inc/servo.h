@@ -1,8 +1,7 @@
 /**
  * @file    servo.h
- * @brief   SG90 servo driver and single-motor-at-a-time non-blocking scheduler
- *          for STM32F4xxRE (NUCLEO-F401RE / NUCLEO-F446RE) powered directly
- *          from the Nucleo 5V rail.
+ * @brief   SG90 servo driver with strict 1-motor-at-a-time PWM isolation and
+ *          auto-detach on settle/stop (prevents continuous spin & 5V sag).
  *
  * Pin / Timer mapping:
  *   - Base     : D12 (PA6)  -> TIM3_CH1
@@ -24,9 +23,6 @@ extern "C" {
 #include <stdbool.h>
 #include <stdint.h>
 
-/* -------------------------------------------------------------------------- */
-/* Servo identifiers                                                          */
-/* -------------------------------------------------------------------------- */
 typedef enum {
     SERVO_BASE = 0,
     SERVO_SHOULDER,
@@ -35,9 +31,7 @@ typedef enum {
     SERVO_COUNT
 } servo_id_t;
 
-/* -------------------------------------------------------------------------- */
-/* Per-servo PWM pulse width limits in microseconds (50 Hz, 1 us/tick)        */
-/* -------------------------------------------------------------------------- */
+/* Per-servo PWM pulse width limits in microseconds (50 Hz, 1 us/tick) */
 #define SERVO_BASE_MIN_US       500U
 #define SERVO_BASE_MAX_US       2500U
 
@@ -50,11 +44,7 @@ typedef enum {
 #define SERVO_CLAW_MIN_US       500U
 #define SERVO_CLAW_MAX_US       2500U
 
-/* -------------------------------------------------------------------------- */
-/* Conservative, non-extreme mechanical angle limits (safe for STM32 5V pin)  */
-/* Keeps every joint well away from 0/180 hard stops so no motor stalls.      */
-/* Keep dashboard/config.py SERVOS in sync with these values.                 */
-/* -------------------------------------------------------------------------- */
+/* Conservative, non-extreme mechanical angle limits (safe for STM32 5V pin) */
 #define SERVO_BASE_MIN_DEG      30.0f
 #define SERVO_BASE_MAX_DEG      150.0f
 
@@ -69,32 +59,25 @@ typedef enum {
 #define SERVO_CLAW_MIN_DEG      SERVO_CLAW_CLOSED_DEG
 #define SERVO_CLAW_MAX_DEG      SERVO_CLAW_OPEN_DEG
 
-/* -------------------------------------------------------------------------- */
-/* Home pose and scheduler configuration                                      */
-/* -------------------------------------------------------------------------- */
+/* Home pose and scheduler configuration */
 #define SERVO_HOME_BASE_DEG     90.0f
 #define SERVO_HOME_SHOULDER_DEG 90.0f
 #define SERVO_HOME_ELBOW_DEG    90.0f
 #define SERVO_HOME_CLAW_DEG     SERVO_CLAW_OPEN_DEG
 
-#define SERVO_HOME_SPEED_DPS    35.0f   /* Gentle startup & "H" speed (deg/s) */
-#define SERVO_UPDATE_PERIOD_MS  20U     /* 50 Hz update interval matching PWM */
+#define SERVO_HOME_SPEED_DPS    45.0f
+#define SERVO_UPDATE_PERIOD_MS  20U
 
-/* Stagger PWM enable across boot (one motor every 450 ms) so all motors never
- * draw startup inrush current simultaneously on the STM32 5V rail. */
-#define SERVO_STARTUP_STAGGER_MS 450U
+/* Hold PWM for 250 ms after reaching target angle so positional servos finish
+ * settling, then automatically cut PWM (0 mA idle draw, and stops any 360 deg
+ * continuous-rotation servo from spinning endlessly). */
+#define SERVO_SETTLE_HOLD_MS    250U
 
-/* 1 = Strictly move ONLY ONE motor at a time (queues multi-joint commands and
- *     executes them sequentially round-robin; safe for STM32 5V USB power).
- * 0 = Allow simultaneous multi-motor movement (requires external 5V 2A PSU). */
+/* 1 = Strictly energize & move ONLY ONE motor at a time */
 #define SERVO_SINGLE_MOTOR_AT_A_TIME 1
 
-/* 0 = All motors enabled; 1 = Claw-only debug mode */
+/* 0 = All 4 motors available; 1 = Claw-only debug mode */
 #define SERVO_CLAW_ONLY_MODE    0
-
-/* -------------------------------------------------------------------------- */
-/* Public API                                                                 */
-/* -------------------------------------------------------------------------- */
 
 void servo_init(TIM_HandleTypeDef *htim2,
                 TIM_HandleTypeDef *htim3,
@@ -106,17 +89,18 @@ void servo_move_smooth(servo_id_t servo_id,
                        float target_angle,
                        float speed_deg_per_sec);
 
-/**
- * @brief  Preemptively move a single servo: in single-motor mode, freezes any
- *         other currently moving servo at its present angle so the newly
- *         commanded motor responds immediately with zero overlap.
- */
 void servo_move_exclusive(servo_id_t servo_id,
                           float target_angle,
                           float speed_deg_per_sec);
 
 void servo_home(float speed_deg_per_sec);
+
+/** @brief Immediately cut PWM on one specific motor and cancel its motion. */
+void servo_stop_one(servo_id_t servo_id);
+
+/** @brief Immediately cut PWM on ALL 4 motors and cancel all motion. */
 void servo_stop_all(void);
+
 float servo_get_angle(servo_id_t servo_id);
 void servo_update(void);
 

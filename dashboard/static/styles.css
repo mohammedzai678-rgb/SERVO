@@ -188,10 +188,20 @@ select, input[type="text"], input[type="number"] {
 .servo-controls {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .servo-controls input[type="range"] { flex: 1; accent-color: var(--cyan); }
-.servo-controls input[type="number"] { width: 66px; text-align: center; padding: 5px; }
+.servo-controls input[type="number"] { width: 62px; text-align: center; padding: 5px; }
+.servo-btns {
+  display: flex;
+  gap: 6px;
+  margin-top: 7px;
+}
+.servo-btns .btn {
+  flex: 1;
+  padding: 5px 7px;
+  font-size: 11px;
+}
 
 .dropzone {
   border: 2px dashed #2e4c80;

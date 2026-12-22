@@ -130,6 +130,12 @@ def _activate_dataset(ds, autoplay: bool = True, smoothing: float | None = None)
 
 
 # ---------------------------------------------------------------------- routes
+@app.after_request
+def _no_cache(resp):
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return resp
+
+
 @app.get("/")
 def index():
     return send_from_directory(STATIC_DIR, "index.html")
@@ -203,6 +209,7 @@ def api_servo():
         return jsonify({"ok": False, "error": "Invalid servo index"}), 400
     angle = _clamp_angle(idx, body.get("angle", SERVOS[idx]["home"]))
     player.set_manual_motor(idx, angle)
+    link.clear_queue()
     cmd_char = SERVOS[idx]["cmd"]
     link.send(f"{cmd_char}{angle}")
     return jsonify({"ok": True, "pose": player.pose, "active_motor": idx})
@@ -233,10 +240,18 @@ def api_action():
         player.stop()
         link.send("D1")
     elif act == "demo_stop":
-        link.send("D0")
+        player.stop()
+        link.clear_queue()
+        link.send("STOP")
     elif act == "stop":
         player.stop()
+        link.clear_queue()
         link.send("STOP")
+    elif act in ("stop_0", "stop_1", "stop_2", "stop_3"):
+        m_idx = int(act[-1])
+        player.pause()
+        link.clear_queue()
+        link.send(f"X{m_idx}")
     elif act == "query":
         link.send("?")
     else:
@@ -381,12 +396,22 @@ def api_player():
             link.send(f"V{player.stream_speed}", quiet=True)
 
     if cmd == "play":
+        if ws.dataset is None:
+            # Auto-load default 8-ch Brain EEG dataset so clicking Play works immediately!
+            payload = _activate_dataset(demo_dataset(seconds=45, fs=250), autoplay=True)
+            payload["ok"] = True
+            payload["auto_loaded"] = True
+            return jsonify(payload)
         if not player.play():
             return jsonify({"ok": False, "error": "No signal loaded yet"}), 400
     elif cmd == "pause":
         player.pause()
+        link.clear_queue()
+        link.send("STOP")
     elif cmd == "stop":
         player.stop()
+        link.clear_queue()
+        link.send("STOP")
     elif cmd == "seek":
         player.seek(float(body.get("t", 0.0)))
 

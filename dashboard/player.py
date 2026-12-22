@@ -63,12 +63,15 @@ class Player:
         return True
 
     def pause(self):
-        if self.state == "playing":
+        with self._lock:
             self.state = "paused"
+            self.link.clear_queue()
 
     def stop(self):
-        self.state = "stopped"
-        self.t = 0.0
+        with self._lock:
+            self.state = "stopped"
+            self.t = 0.0
+            self.link.clear_queue()
 
     def seek(self, t: float):
         if self.motion is not None:
@@ -77,16 +80,20 @@ class Player:
                 self._apply_frame()
 
     def set_manual_motor(self, idx: int, angle: float):
-        """Move strictly one motor manually (freezes playback & other joints)."""
-        if self.state == "playing":
-            self.state = "paused"
-        self.active_motor = int(idx)
-        self.pose[idx] = float(angle)
+        """Move strictly one motor manually (freezes playback & flushes queue)."""
+        with self._lock:
+            if self.state == "playing":
+                self.state = "paused"
+            self.link.clear_queue()
+            self.active_motor = int(idx)
+            self.pose[idx] = float(angle)
 
     def set_manual_pose(self, pose):
-        if self.state == "playing":
-            self.state = "paused"
-        self.pose = [float(a) for a in pose]
+        with self._lock:
+            if self.state == "playing":
+                self.state = "paused"
+            self.link.clear_queue()
+            self.pose = [float(a) for a in pose]
 
     # ---------------------------------------------------------------- loop
     def _apply_frame(self):

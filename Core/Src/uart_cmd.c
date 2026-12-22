@@ -155,6 +155,12 @@ static void execute_line(UART_HandleTypeDef *huart, const char *line)
         reply_ok(huart);
         return;
     }
+    if ((line[0] == 'X' || line[0] == 'x') && line[1] >= '0' && line[1] <= '3' && line[2] == '\0') {
+        servo_demo_stop();
+        servo_stop_one((servo_id_t)(line[1] - '0'));
+        reply_ok(huart);
+        return;
+    }
 
     char cmd = (char)toupper((unsigned char)line[0]);
     const char *arg = &line[1];
@@ -208,6 +214,7 @@ static void execute_line(UART_HandleTypeDef *huart, const char *line)
             reply_ok(huart);
         } else if (strcmp(arg, "0") == 0) {
             servo_demo_stop();
+            servo_stop_all();
             reply_ok(huart);
         } else {
             reply_err(huart);

@@ -13,6 +13,7 @@
     dataset: null,
     player: { state: "stopped", t: 0, duration: 0, speed: 1, loop: true },
     draggingSlider: -1,
+    lastManualAt: [0, 0, 0, 0],
     scrubbing: false,
   };
 
@@ -60,6 +61,12 @@
           <input id="sRange${idx}" type="range" min="${s.min}" max="${s.max}" value="${s.home}" style="accent-color:${s.color}">
           <input id="sNum${idx}" type="number" min="${s.min}" max="${s.max}" value="${s.home}">
         </div>
+        <div class="servo-btns">
+          <button type="button" class="btn" id="sDec${idx}">&minus;15&deg;</button>
+          <button type="button" class="btn" id="sHome${idx}">Home (${s.home}&deg;)</button>
+          <button type="button" class="btn" id="sInc${idx}">+15&deg;</button>
+          <button type="button" class="btn danger" id="sStop${idx}">&#9632; Stop</button>
+        </div>
       `;
       wrap.appendChild(card);
 
@@ -67,31 +74,45 @@
       const num = card.querySelector(`#sNum${idx}`);
       let timer = null;
 
-      const sendAngle = (val) => {
+      const sendAngle = (val, immediate = false) => {
         const clamped = Math.max(s.min, Math.min(s.max, Math.round(Number(val) || s.home)));
+        state.lastManualAt[idx] = Date.now();
         state.pose[idx] = clamped;
         range.value = clamped;
         num.value = clamped;
         $(`sRead${idx}`).textContent = `${clamped}\u00B0`;
         drawArm();
         clearTimeout(timer);
-        timer = setTimeout(() => {
+        const fire = () =>
           api("/api/servo", {
             json: { servo: idx, angle: clamped, speed: Number($("manualSpeed").value) },
           });
-        }, 25);
+        if (immediate) fire();
+        else timer = setTimeout(fire, 30);
       };
 
       range.addEventListener("pointerdown", () => { state.draggingSlider = idx; });
       window.addEventListener("pointerup", () => { state.draggingSlider = -1; });
-      range.addEventListener("input", (e) => sendAngle(e.target.value));
-      num.addEventListener("change", (e) => sendAngle(e.target.value));
+      range.addEventListener("input", (e) => sendAngle(e.target.value, false));
+      range.addEventListener("change", (e) => sendAngle(e.target.value, true));
+      num.addEventListener("change", (e) => sendAngle(e.target.value, true));
+
+      card.querySelector(`#sDec${idx}`).addEventListener("click", () => sendAngle((state.pose[idx] ?? s.home) - 15, true));
+      card.querySelector(`#sInc${idx}`).addEventListener("click", () => sendAngle((state.pose[idx] ?? s.home) + 15, true));
+      card.querySelector(`#sHome${idx}`).addEventListener("click", () => sendAngle(s.home, true));
+      card.querySelector(`#sStop${idx}`).addEventListener("click", () => {
+        clearTimeout(timer);
+        state.lastManualAt[idx] = Date.now();
+        api("/api/action", { json: { action: `stop_${idx}` } });
+      });
     });
   }
 
   function syncServoReadouts() {
+    const now = Date.now();
     state.servos.forEach((s, idx) => {
       if (state.draggingSlider === idx) return;
+      if (now - (state.lastManualAt[idx] || 0) < 900) return;
       const v = Math.round(state.pose[idx] ?? s.home);
       const r = $(`sRange${idx}`);
       const n = $(`sNum${idx}`);
@@ -503,7 +524,10 @@
     });
 
     // Transport controls
-    $("btnPlay").addEventListener("click", () => api("/api/player", { json: { cmd: "play" } }));
+    $("btnPlay").addEventListener("click", async () => {
+      const res = await api("/api/player", { json: { cmd: "play" } });
+      if (res && res.auto_loaded) applyDatasetPayload(res);
+    });
     $("btnPause").addEventListener("click", () => api("/api/player", { json: { cmd: "pause" } }));
     $("btnStop").addEventListener("click", () => api("/api/player", { json: { cmd: "stop" } }));
     $("playSpeed").addEventListener("change", (e) =>

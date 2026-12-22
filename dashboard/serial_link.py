@@ -224,6 +224,11 @@ class ArmLink:
             self._lost(exc)
             return False
 
+    def clear_queue(self):
+        """Drop any queued streaming command immediately (used on Stop/Manual)."""
+        self._pose_latest = None
+        self._single_latest = None
+
     def queue_pose(self, angles):
         """Remember the newest 4-axis pose; pump() sends it when ready."""
         self._single_latest = None

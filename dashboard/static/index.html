@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NEURO-ARM // 4-DOF STM32 + ESP32 Beast Dashboard</title>
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/styles.css?v=4">
 </head>
 <body>
   <header class="topbar">
@@ -46,6 +46,7 @@
         <button class="btn" data-action="claw_open">Claw Open</button>
         <button class="btn" data-action="claw_close">Claw Close</button>
         <button class="btn" data-action="demo_start">Pick &amp; Place Demo</button>
+        <button class="btn danger" data-action="stop">&#9632; STOP ALL</button>
         <button class="btn ghost" data-action="query">Sync (?)</button>
       </div>
 
@@ -176,6 +177,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>
