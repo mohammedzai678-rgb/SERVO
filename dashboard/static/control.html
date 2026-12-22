@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NEURO-ARM // Directional &amp; Drag-to-Move Controller</title>
-  <link rel="stylesheet" href="/static/styles.css?v=7">
+  <link rel="stylesheet" href="/static/styles.css?v=8">
   <style>
     .ctrl-grid {
       display: grid;
@@ -98,6 +98,19 @@
       font-size: 12px;
     }
     .tuning-bar label { display: flex; align-items: center; gap: 7px; }
+    .trim-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .trim-btn {
+      padding: 2px 7px;
+      font-size: 11px;
+      font-family: Consolas, monospace;
+      min-width: 24px;
+    }
     .big-stops {
       display: grid;
       grid-template-columns: 1fr 1fr 1fr;
@@ -119,7 +132,7 @@
       <div class="brand-badge">1-BY-1</div>
       <div>
         <h1>DIRECTIONAL <span>ARM CONTROLLER</span></h1>
-        <p>Basement D12 (Left/Right) &bull; Shoulder D11 (Up/Down) &bull; Elbow D10 (Up/Down) &bull; Claw D6 &bull; Slow &amp; Safe</p>
+        <p>Continuous-Servo Smooth Ramp (94 &rarr; 70/110 &rarr; 94) &bull; D12 Base &bull; D11 Shoulder &bull; D10 Elbow &bull; D6 Claw</p>
       </div>
     </div>
 
@@ -148,15 +161,16 @@
       <canvas id="dragCanvas" width="600" height="330"></canvas>
 
       <div class="hint-bar">
-        <b>Interactive Drag Control:</b> Grab the <b>Cyan Base Handle</b> and drag <b>Left &harr; Right</b> for circular basement rotation &bull;
-        Grab the <b>Pink Shoulder Joint</b> or <b>Gold Elbow Joint</b> and drag <b>Up &varr; Down</b> &bull;
-        Grab the <b>Green Claw Jaws</b> to Open/Close. Releasing freezes that motor smoothly in place!
+        <b>Interactive Drag Control:</b> Drag the <b>Cyan Base Dial</b> Left &harr; Right &bull;
+        <b>Pink Shoulder</b> Up &varr; Down &bull;
+        <b>Gold Elbow</b> Forward &varr; Backward &bull;
+        <b>Green Claw</b> Open &harr; Close. Releasing smoothly ramps back to <b>STOP (94)</b>!
       </div>
 
       <div class="big-stops">
-        <button id="btnHomeAll" class="btn">&#8962; Gentle Home (1-by-1)</button>
-        <button id="btnFreezeAll" class="btn danger" style="background:#8a3b08;border-color:#ff9d2e">&#9632; FREEZE / STOP (SPACE)</button>
-        <button id="btnKillAll" class="btn danger">&#9889; E-STOP CUT PWM (ESC)</button>
+        <button id="btnHomeAll" class="btn">&#8962; Stop &amp; Reset Pose</button>
+        <button id="btnFreezeAll" class="btn danger" style="background:#8a3b08;border-color:#ff9d2e">&#9632; STOP ALL @ 94 (SPACE)</button>
+        <button id="btnKillAll" class="btn danger">&#9889; E-STOP (ESC)</button>
       </div>
     </section>
 
@@ -170,21 +184,24 @@
       <div class="tuning-bar">
         <label>Mode:
           <select id="ctrlMode">
-            <option value="hold" selected>Hold to Glide / Release to Stop</option>
-            <option value="step">Tap Step (Fixed Degrees)</option>
+            <option value="step" selected>Smooth Pulse (94 &rarr; 70/110 &rarr; 94)</option>
+            <option value="hold">Hold to Glide / Smooth Release (KR)</option>
           </select>
         </label>
-        <label>Speed:
-          <input id="ctrlSpeed" type="range" min="2" max="25" value="6">
-          <b id="ctrlSpeedVal" class="mono">6 &deg;/s</b>
+        <label>Power:
+          <input id="ctrlPower" type="range" min="40" max="100" step="5" value="100">
+          <b id="ctrlPowerVal" class="mono">100%</b>
         </label>
-        <label>Tap Step:
-          <select id="ctrlStep">
-            <option value="4">4&deg; (Micro)</option>
-            <option value="6" selected>6&deg; (Gentle)</option>
-            <option value="10">10&deg; (Medium)</option>
-          </select>
+        <label>Hold:
+          <input id="ctrlHold" type="range" min="60" max="300" step="10" value="120">
+          <b id="ctrlHoldVal" class="mono">120 ms</b>
         </label>
+        <div class="trim-row" title="Fine-tune SERVO_STOP neutral value for all 4 motors (default 94)">
+          <span>Stop Trim:</span>
+          <button type="button" class="btn trim-btn" id="trimAllDec">-</button>
+          <b id="trimAllVal" class="mono" style="color:var(--cyan)">94</b>
+          <button type="button" class="btn trim-btn" id="trimAllInc">+</button>
+        </div>
       </div>
 
       <div class="dpads">
@@ -195,13 +212,17 @@
             <span id="ang0" class="servo-readout">90&deg;</span>
           </div>
           <div class="dpad-sub">
-            <span>Circular Left &harr; Right [55&deg;..125&deg;]</span>
-            <label class="toggle-inline"><input type="checkbox" id="inv0"> Flip</label>
+            <span>L: 70 &bull; STOP: <b id="nVal0">94</b> &bull; R: 110</span>
+            <span class="trim-row">
+              <button type="button" class="btn trim-btn" data-trim="0" data-delta="-1">-</button>
+              <button type="button" class="btn trim-btn" data-trim="0" data-delta="1">+</button>
+              <label class="toggle-inline"><input type="checkbox" id="inv0"> Flip</label>
+            </span>
           </div>
           <div class="dir-btns">
-            <button class="btn dir-btn" data-dir="base_left" data-idx="0">&#10226; LEFT</button>
-            <button class="btn center-btn" data-home="0">90&deg;</button>
-            <button class="btn dir-btn" data-dir="base_right" data-idx="0">RIGHT &#10227;</button>
+            <button class="btn dir-btn" data-dir="base_left" data-idx="0">&#10226; LEFT (L)</button>
+            <button class="btn center-btn" data-stop="0">94</button>
+            <button class="btn dir-btn" data-dir="base_right" data-idx="0">RIGHT (R) &#10227;</button>
           </div>
         </div>
 
@@ -212,13 +233,17 @@
             <span id="ang1" class="servo-readout">90&deg;</span>
           </div>
           <div class="dpad-sub">
-            <span>Vertical Up &varr; Down [60&deg;..120&deg;]</span>
-            <label class="toggle-inline"><input type="checkbox" id="inv1"> Flip</label>
+            <span>U: 70 &bull; STOP: <b id="nVal1">94</b> &bull; D: 110</span>
+            <span class="trim-row">
+              <button type="button" class="btn trim-btn" data-trim="1" data-delta="-1">-</button>
+              <button type="button" class="btn trim-btn" data-trim="1" data-delta="1">+</button>
+              <label class="toggle-inline"><input type="checkbox" id="inv1"> Flip</label>
+            </span>
           </div>
           <div class="dir-btns">
-            <button class="btn dir-btn" data-dir="shoulder_up" data-idx="1">&#9650; UP</button>
-            <button class="btn center-btn" data-home="1">90&deg;</button>
-            <button class="btn dir-btn" data-dir="shoulder_down" data-idx="1">&#9660; DOWN</button>
+            <button class="btn dir-btn" data-dir="shoulder_up" data-idx="1">&#9650; UP (U)</button>
+            <button class="btn center-btn" data-stop="1">94</button>
+            <button class="btn dir-btn" data-dir="shoulder_down" data-idx="1">&#9660; DOWN (D)</button>
           </div>
         </div>
 
@@ -229,13 +254,17 @@
             <span id="ang2" class="servo-readout">90&deg;</span>
           </div>
           <div class="dpad-sub">
-            <span>Forearm Up &varr; Down [60&deg;..120&deg;]</span>
-            <label class="toggle-inline"><input type="checkbox" id="inv2"> Flip</label>
+            <span>F: 70 &bull; STOP: <b id="nVal2">94</b> &bull; B: 110</span>
+            <span class="trim-row">
+              <button type="button" class="btn trim-btn" data-trim="2" data-delta="-1">-</button>
+              <button type="button" class="btn trim-btn" data-trim="2" data-delta="1">+</button>
+              <label class="toggle-inline"><input type="checkbox" id="inv2"> Flip</label>
+            </span>
           </div>
           <div class="dir-btns">
-            <button class="btn dir-btn" data-dir="elbow_up" data-idx="2">&#9650; UP</button>
-            <button class="btn center-btn" data-home="2">90&deg;</button>
-            <button class="btn dir-btn" data-dir="elbow_down" data-idx="2">&#9660; DOWN</button>
+            <button class="btn dir-btn" data-dir="elbow_forward" data-idx="2">&#9650; FWD (F)</button>
+            <button class="btn center-btn" data-stop="2">94</button>
+            <button class="btn dir-btn" data-dir="elbow_backward" data-idx="2">&#9660; BACK (B)</button>
           </div>
         </div>
 
@@ -243,16 +272,20 @@
         <div class="dpad-card" style="border-top-color:#39ff88">
           <div class="dpad-head">
             <b style="color:#39ff88;font-size:15px">4. CLAW (D6 / PB10)</b>
-            <span id="ang3" class="servo-readout">105&deg;</span>
+            <span id="ang3" class="servo-readout">90&deg;</span>
           </div>
           <div class="dpad-sub">
-            <span>Gripper Open &harr; Close [60&deg;..110&deg;]</span>
-            <label class="toggle-inline"><input type="checkbox" id="inv3"> Flip</label>
+            <span>C: 70 &bull; STOP: <b id="nVal3">94</b> &bull; O: 110</span>
+            <span class="trim-row">
+              <button type="button" class="btn trim-btn" data-trim="3" data-delta="-1">-</button>
+              <button type="button" class="btn trim-btn" data-trim="3" data-delta="1">+</button>
+              <label class="toggle-inline"><input type="checkbox" id="inv3"> Flip</label>
+            </span>
           </div>
           <div class="dir-btns">
-            <button class="btn dir-btn" data-dir="claw_open" data-idx="3">&#9664;&#9654; OPEN</button>
-            <button class="btn center-btn" data-home="3">105&deg;</button>
-            <button class="btn dir-btn" data-dir="claw_close" data-idx="3">&#9654;&#9664; CLOSE</button>
+            <button class="btn dir-btn" data-dir="claw_open" data-idx="3">&#9664;&#9654; OPEN (O)</button>
+            <button class="btn center-btn" data-stop="3">94</button>
+            <button class="btn dir-btn" data-dir="claw_close" data-idx="3">&#9654;&#9664; CLOSE (C)</button>
           </div>
         </div>
       </div>
@@ -264,6 +297,6 @@
     </section>
   </main>
 
-  <script src="/static/control.js?v=7"></script>
+  <script src="/static/control.js?v=8"></script>
 </body>
 </html>

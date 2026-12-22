@@ -1,7 +1,8 @@
 /**
  * @file    servo.c
- * @brief   Ultra-smooth 100 Hz SG90 servo driver with soft ease-out deceleration
- *          and strict one-motor-at-a-time execution (with inter-motor pause).
+ * @brief   Non-blocking smooth ramp-hold-return driver for continuous-rotation
+ *          servos (SERVO_STOP = 94, 500 + value * 1900 / 180 us), enforcing
+ *          strictly ONE motor moving at a time.
  *
  *   - Base     : D12 = PA6  (TIM3_CH1)
  *   - Shoulder : D11 = PA7  (TIM3_CH2)
@@ -11,123 +12,78 @@
 
 #include "servo.h"
 
+typedef enum {
+    PHASE_IDLE = 0,
+    PHASE_RAMP_UP,
+    PHASE_HOLD,
+    PHASE_HOLD_CONTINUOUS,
+    PHASE_RAMP_DOWN
+} move_phase_t;
+
 typedef struct {
     TIM_HandleTypeDef *htim;
     uint32_t           channel;
-    uint16_t           min_us;
-    uint16_t           max_us;
-    float              min_deg;
-    float              max_deg;
-    float              current_angle;
-    float              target_angle;
-    float              speed_dps;
-    uint32_t           move_start_ms;
-    uint32_t           last_tick_ms;
-    bool               moving;
+    uint8_t            stop_val;       /* Neutral stop calibration (default 94) */
+    uint8_t            current_val;    /* Live value currently written to CCR   */
+    uint8_t            peak_val;       /* Ramp peak target (e.g. 70 or 110)     */
+    uint8_t            ramp_start_val; /* Starting value for current ramp       */
+    uint8_t            step_idx;       /* 0 .. RAMP_STEPS_DEFAULT               */
+    uint16_t           hold_ms;        /* Hold duration at peak_val             */
+    move_phase_t       phase;
+    uint32_t           phase_tick_ms;
+    bool               queued;
+    uint8_t            queued_target;
+    uint16_t           queued_hold_ms;
     bool               pwm_on;
-} servo_state_t;
+    float              virtual_deg;    /* Tracked visual pose (45..135 deg)     */
+} servo_slot_t;
 
 typedef enum {
     DEMO_IDLE = 0,
-    DEMO_OPEN_BEFORE_PICK,
-    DEMO_LIFT_SHOULDER_1,
-    DEMO_LIFT_ELBOW_1,
-    DEMO_ROTATE_TO_PICK,
-    DEMO_LOWER_SHOULDER_PICK,
-    DEMO_LOWER_ELBOW_PICK,
-    DEMO_CLOSE_CLAW,
-    DEMO_SETTLE_GRASP,
-    DEMO_LIFT_SHOULDER_2,
-    DEMO_LIFT_ELBOW_2,
-    DEMO_ROTATE_TO_PLACE,
-    DEMO_LOWER_SHOULDER_PLACE,
-    DEMO_LOWER_ELBOW_PLACE,
-    DEMO_OPEN_CLAW,
-    DEMO_SETTLE_RELEASE,
-    DEMO_RETURN_HOME
+    DEMO_STEP_BASE_LEFT,
+    DEMO_STEP_SHOULDER_DOWN,
+    DEMO_STEP_ELBOW_FWD,
+    DEMO_STEP_CLAW_CLOSE,
+    DEMO_STEP_SHOULDER_UP,
+    DEMO_STEP_ELBOW_BACK,
+    DEMO_STEP_BASE_RIGHT,
+    DEMO_STEP_CLAW_OPEN,
+    DEMO_DONE
 } demo_step_t;
 
-/* Ultra-slow, smooth demo speeds (deg/s) & reduced non-extreme demo angles */
-#define DEMO_MOVE_SPEED_DPS     6.0f
-#define DEMO_CLAW_SPEED_DPS     7.0f
-#define DEMO_SETTLE_MS          600U
+#define ACTIVE_NONE 0xFFU
+/* Max hold safety timeout for continuous hold button (auto-ramps down if connection lost) */
+#define MAX_CONTINUOUS_HOLD_MS 2500U
 
-#define DEMO_PICK_BASE_DEG      65.0f
-#define DEMO_PLACE_BASE_DEG     115.0f
-#define DEMO_LOWER_SHOULDER_DEG 110.0f
-#define DEMO_LOWER_ELBOW_DEG    108.0f
-#define DEMO_LIFT_SHOULDER_DEG  78.0f
-#define DEMO_LIFT_ELBOW_DEG     78.0f
-
-#define ACTIVE_SERVO_NONE       0xFFU
-
-static servo_state_t s_servos[SERVO_COUNT] = {
-    [SERVO_BASE] = {
-        .channel = TIM_CHANNEL_1, /* D12 = PA6 (TIM3_CH1) */
-        .min_us  = SERVO_BASE_MIN_US,      .max_us  = SERVO_BASE_MAX_US,
-        .min_deg = SERVO_BASE_MIN_DEG,     .max_deg = SERVO_BASE_MAX_DEG,
-        .current_angle = SERVO_HOME_BASE_DEG, .target_angle = SERVO_HOME_BASE_DEG
-    },
-    [SERVO_SHOULDER] = {
-        .channel = TIM_CHANNEL_2, /* D11 = PA7 (TIM3_CH2) */
-        .min_us  = SERVO_SHOULDER_MIN_US,  .max_us  = SERVO_SHOULDER_MAX_US,
-        .min_deg = SERVO_SHOULDER_MIN_DEG, .max_deg = SERVO_SHOULDER_MAX_DEG,
-        .current_angle = SERVO_HOME_SHOULDER_DEG, .target_angle = SERVO_HOME_SHOULDER_DEG
-    },
-    [SERVO_ELBOW] = {
-        .channel = TIM_CHANNEL_1, /* D10 = PB6 (TIM4_CH1) */
-        .min_us  = SERVO_ELBOW_MIN_US,     .max_us  = SERVO_ELBOW_MAX_US,
-        .min_deg = SERVO_ELBOW_MIN_DEG,    .max_deg = SERVO_ELBOW_MAX_DEG,
-        .current_angle = SERVO_HOME_ELBOW_DEG, .target_angle = SERVO_HOME_ELBOW_DEG
-    },
-    [SERVO_CLAW] = {
-        .channel = TIM_CHANNEL_3, /* D6  = PB10 (TIM2_CH3) */
-        .min_us  = SERVO_CLAW_MIN_US,      .max_us  = SERVO_CLAW_MAX_US,
-        .min_deg = SERVO_CLAW_MIN_DEG,     .max_deg = SERVO_CLAW_MAX_DEG,
-        .current_angle = SERVO_HOME_CLAW_DEG, .target_angle = SERVO_HOME_CLAW_DEG
-    }
+static servo_slot_t s_slots[SERVO_COUNT] = {
+    [SERVO_BASE]     = { .channel = TIM_CHANNEL_1, .stop_val = SERVO_STOP_DEFAULT, .virtual_deg = 90.0f },
+    [SERVO_SHOULDER] = { .channel = TIM_CHANNEL_2, .stop_val = SERVO_STOP_DEFAULT, .virtual_deg = 90.0f },
+    [SERVO_ELBOW]    = { .channel = TIM_CHANNEL_1, .stop_val = SERVO_STOP_DEFAULT, .virtual_deg = 90.0f },
+    [SERVO_CLAW]     = { .channel = TIM_CHANNEL_3, .stop_val = SERVO_STOP_DEFAULT, .virtual_deg = 90.0f },
 };
 
-static demo_step_t s_demo_step            = DEMO_IDLE;
-static uint32_t    s_demo_timer_ms        = 0U;
-static uint32_t    s_init_tick_ms         = 0U;
-static uint32_t    s_inter_motor_until_ms = 0U;
-static bool        s_boot_stagger_done    = false;
-static volatile uint8_t s_estop_mode      = 0U; /* 1 = freeze, 2 = cut PWM */
-static uint8_t     s_active_servo         = ACTIVE_SERVO_NONE;
-static uint8_t     s_rr_cursor            = 0U;
+static uint8_t          s_active      = ACTIVE_NONE;
+static uint8_t          s_rr_cursor   = 0U;
+static uint32_t         s_gap_until   = 0U;
+static demo_step_t      s_demo_step   = DEMO_IDLE;
+static uint32_t         s_demo_wait   = 0U;
+static volatile uint8_t s_isr_estop   = 0U; /* 1 = stop(94), 2 = cut PWM */
 
 /* -------------------------------------------------------------------------- */
-/* Local helpers                                                              */
+/* Hardware helpers                                                           */
 /* -------------------------------------------------------------------------- */
-static float clamp_f(float val, float min_val, float max_val)
+static uint8_t clamp_u8(int32_t v, uint8_t lo, uint8_t hi)
 {
-    if (val < min_val) { return min_val; }
-    if (val > max_val) { return max_val; }
-    return val;
-}
-
-static float abs_f(float val)
-{
-    return (val < 0.0f) ? -val : val;
-}
-
-static bool servo_is_enabled(servo_id_t id)
-{
-#if SERVO_CLAW_ONLY_MODE
-    return (id == SERVO_CLAW);
-#else
-    return ((uint32_t)id < (uint32_t)SERVO_COUNT);
-#endif
+    if (v < (int32_t)lo) { return lo; }
+    if (v > (int32_t)hi) { return hi; }
+    return (uint8_t)v;
 }
 
 static uint32_t compute_apb1_timer_clk(void)
 {
     RCC_ClkInitTypeDef clk_config;
     uint32_t flash_latency = 0U;
-
     HAL_RCC_GetClockConfig(&clk_config, &flash_latency);
-
     uint32_t pclk1 = HAL_RCC_GetPCLK1Freq();
     if (clk_config.APB1CLKDivider != RCC_HCLK_DIV1) {
         return pclk1 * 2U;
@@ -145,41 +101,65 @@ static void configure_timer_1mhz(TIM_HandleTypeDef *htim, uint32_t prescaler)
     __HAL_TIM_CLEAR_FLAG(htim, TIM_FLAG_UPDATE);
 }
 
-static void write_angle_to_timer(servo_id_t id, float clamped_angle)
+uint16_t servo_value_to_pulse(uint8_t value)
 {
-    servo_state_t *s = &s_servos[id];
-    if (s->htim == NULL) {
-        return;
+    if (value > 180U) {
+        value = 180U;
     }
-
-    float norm = clamp_f(clamped_angle, 0.0f, 180.0f) / 180.0f;
-    uint32_t pulse_us = (uint32_t)((float)s->min_us +
-                        norm * (float)(s->max_us - s->min_us) + 0.5f);
-
-    if (pulse_us < s->min_us) {
-        pulse_us = s->min_us;
-    } else if (pulse_us > s->max_us) {
-        pulse_us = s->max_us;
-    }
-
-    __HAL_TIM_SET_COMPARE(s->htim, s->channel, pulse_us);
+    /* Exact proven formula: 500 + ((value * 1900UL) / 180) */
+    return (uint16_t)(500UL + (((uint32_t)value * 1900UL) / 180UL));
 }
 
-static void ensure_pwm_on(servo_id_t id)
+static void write_servo_val(servo_id_t id, uint8_t value)
 {
-    servo_state_t *s = &s_servos[id];
+    servo_slot_t *s = &s_slots[id];
+    s->current_val  = value;
     if (s->htim == NULL) {
         return;
     }
-    write_angle_to_timer(id, s->current_angle);
     if (!s->pwm_on) {
+        __HAL_TIM_SET_COMPARE(s->htim, s->channel, servo_value_to_pulse(value));
         HAL_TIM_PWM_Start(s->htim, s->channel);
         s->pwm_on = true;
+    } else {
+        __HAL_TIM_SET_COMPARE(s->htim, s->channel, servo_value_to_pulse(value));
     }
+}
+
+static void force_slot_stop(servo_id_t id)
+{
+    servo_slot_t *s = &s_slots[id];
+    s->phase        = PHASE_IDLE;
+    s->queued       = false;
+    s->step_idx     = 0U;
+    write_servo_val(id, s->stop_val);
+}
+
+static void begin_slot_pulse(servo_id_t id, uint8_t target_val, uint16_t hold_ms, bool continuous)
+{
+    servo_slot_t *s = &s_slots[id];
+    uint8_t safe_target = clamp_u8((int32_t)target_val, SERVO_VAL_MIN_SAFE, SERVO_VAL_MAX_SAFE);
+    if (hold_ms > 2000U) {
+        hold_ms = 2000U;
+    }
+
+    if (safe_target == s->stop_val) {
+        force_slot_stop(id);
+        return;
+    }
+
+    s->ramp_start_val = s->current_val;
+    s->peak_val       = safe_target;
+    s->hold_ms        = continuous ? MAX_CONTINUOUS_HOLD_MS : hold_ms;
+    s->step_idx       = 0U;
+    s->phase          = PHASE_RAMP_UP;
+    s->phase_tick_ms  = HAL_GetTick();
+    s->queued         = false;
+    s_active          = (uint8_t)id;
 }
 
 /* -------------------------------------------------------------------------- */
-/* Public functions                                                           */
+/* Public API                                                                 */
 /* -------------------------------------------------------------------------- */
 void servo_init(TIM_HandleTypeDef *htim2,
                 TIM_HandleTypeDef *htim3,
@@ -188,138 +168,119 @@ void servo_init(TIM_HandleTypeDef *htim2,
     uint32_t timer_clk = compute_apb1_timer_clk();
     uint32_t prescaler = (timer_clk >= 1000000U) ? ((timer_clk / 1000000U) - 1U) : 0U;
 
-    s_servos[SERVO_BASE].htim     = htim3; /* D12 = PA6  (TIM3_CH1) */
-    s_servos[SERVO_SHOULDER].htim = htim3; /* D11 = PA7  (TIM3_CH2) */
-    s_servos[SERVO_ELBOW].htim    = htim4; /* D10 = PB6  (TIM4_CH1) */
-    s_servos[SERVO_CLAW].htim     = htim2; /* D6  = PB10 (TIM2_CH3) */
+    s_slots[SERVO_BASE].htim     = htim3; /* PA6  = D12 (TIM3_CH1) */
+    s_slots[SERVO_SHOULDER].htim = htim3; /* PA7  = D11 (TIM3_CH2) */
+    s_slots[SERVO_ELBOW].htim    = htim4; /* PB6  = D10 (TIM4_CH1) */
+    s_slots[SERVO_CLAW].htim     = htim2; /* PB10 = D6  (TIM2_CH3) */
 
     configure_timer_1mhz(htim2, prescaler);
     configure_timer_1mhz(htim3, prescaler);
     configure_timer_1mhz(htim4, prescaler);
 
-    s_init_tick_ms         = HAL_GetTick();
-    s_inter_motor_until_ms = s_init_tick_ms;
-    s_boot_stagger_done    = false;
-    s_active_servo         = ACTIVE_SERVO_NONE;
-    s_rr_cursor            = 0U;
+    s_active    = ACTIVE_NONE;
+    s_rr_cursor = 0U;
+    s_gap_until = HAL_GetTick();
+    s_demo_step = DEMO_IDLE;
 
-    const float homes[SERVO_COUNT] = {
-        SERVO_HOME_BASE_DEG,
-        SERVO_HOME_SHOULDER_DEG,
-        SERVO_HOME_ELBOW_DEG,
-        SERVO_HOME_CLAW_DEG
-    };
-
+    /* Start PWM on all channels at exact SERVO_STOP = 94 (1492 us), matching
+     * the proven StopAll() initialization! */
     for (uint32_t i = 0U; i < (uint32_t)SERVO_COUNT; i++) {
-        servo_state_t *s = &s_servos[i];
-        s->current_angle = clamp_f(homes[i], s->min_deg, s->max_deg);
-        s->target_angle  = s->current_angle;
-        s->moving        = false;
-        s->pwm_on        = false;
-        s->last_tick_ms  = s_init_tick_ms;
-        write_angle_to_timer((servo_id_t)i, s->current_angle);
+        s_slots[i].stop_val    = SERVO_STOP_DEFAULT;
+        s_slots[i].virtual_deg = 90.0f;
+        s_slots[i].pwm_on      = false;
+        force_slot_stop((servo_id_t)i);
     }
 }
 
-void servo_set_angle(servo_id_t servo_id, float angle)
+void servo_move_pulse(servo_id_t id, uint8_t target_val, uint16_t hold_ms)
 {
-    if (!servo_is_enabled(servo_id)) {
+    if ((uint32_t)id >= (uint32_t)SERVO_COUNT) {
         return;
     }
 
-    servo_state_t *s = &s_servos[servo_id];
-    float clamped = clamp_f(angle, s->min_deg, s->max_deg);
-
-    s->moving        = false;
-    s->current_angle = clamped;
-    s->target_angle  = clamped;
-    ensure_pwm_on(servo_id);
-}
-
-void servo_move_smooth(servo_id_t servo_id,
-                       float target_angle,
-                       float speed_deg_per_sec)
-{
-    if (!servo_is_enabled(servo_id)) {
-        return;
-    }
-
-    if (speed_deg_per_sec <= 0.0f) {
-        servo_set_angle(servo_id, target_angle);
-        return;
-    }
-
-    /* Cap maximum speed to 30 deg/s so ALL motors ALWAYS move slowly & smoothly. */
-    float safe_speed = clamp_f(speed_deg_per_sec, 2.0f, 30.0f);
-
-    servo_state_t *s = &s_servos[servo_id];
-    float clamped = clamp_f(target_angle, s->min_deg, s->max_deg);
-
-    if (abs_f(clamped - s->current_angle) < 0.1f) {
-        s->current_angle = clamped;
-        s->target_angle  = clamped;
-        s->moving        = false;
-        ensure_pwm_on(servo_id);
-        return;
-    }
-
-    if (!s->moving) {
-        uint32_t t0      = HAL_GetTick();
-        s->last_tick_ms  = t0;
-        s->move_start_ms = t0;
-    }
-
-    s->target_angle = clamped;
-    s->speed_dps    = safe_speed;
-    s->moving       = true;
-}
-
-void servo_move_exclusive(servo_id_t servo_id,
-                          float target_angle,
-                          float speed_deg_per_sec)
-{
-    if (!servo_is_enabled(servo_id)) {
-        return;
-    }
-
-#if SERVO_SINGLE_MOTOR_AT_A_TIME
-    /* Freeze all other 3 motors immediately at their exact current angle
-     * (keeping their steady PWM holding pulse ON so joints never sag & snap!). */
+    /* Strictly ONE motor at a time: stop all other motors at SERVO_STOP (94) */
     for (uint32_t i = 0U; i < (uint32_t)SERVO_COUNT; i++) {
-        if (i != (uint32_t)servo_id) {
-            s_servos[i].target_angle = s_servos[i].current_angle;
-            s_servos[i].moving       = false;
+        if (i != (uint32_t)id) {
+            force_slot_stop((servo_id_t)i);
         }
     }
-    s_active_servo         = (uint8_t)servo_id;
-    s_inter_motor_until_ms = HAL_GetTick();
-#endif
 
-    ensure_pwm_on(servo_id);
-    servo_move_smooth(servo_id, target_angle, speed_deg_per_sec);
+    begin_slot_pulse(id, target_val, hold_ms, false);
 }
 
-void servo_home(float speed_deg_per_sec)
+void servo_queue_pulse(servo_id_t id, uint8_t target_val, uint16_t hold_ms)
 {
-    servo_move_smooth(SERVO_BASE,     SERVO_HOME_BASE_DEG,     speed_deg_per_sec);
-    servo_move_smooth(SERVO_SHOULDER, SERVO_HOME_SHOULDER_DEG, speed_deg_per_sec);
-    servo_move_smooth(SERVO_ELBOW,    SERVO_HOME_ELBOW_DEG,    speed_deg_per_sec);
-    servo_move_smooth(SERVO_CLAW,     SERVO_HOME_CLAW_DEG,     speed_deg_per_sec);
-}
-
-void servo_stop_one(servo_id_t servo_id)
-{
-    if ((uint32_t)servo_id >= (uint32_t)SERVO_COUNT) {
+    if ((uint32_t)id >= (uint32_t)SERVO_COUNT) {
         return;
     }
-    servo_state_t *s = &s_servos[servo_id];
-    s->target_angle  = s->current_angle;
-    s->moving        = false;
-    if (s->pwm_on) {
-        write_angle_to_timer(servo_id, s->current_angle);
+    uint8_t safe_target = clamp_u8((int32_t)target_val, SERVO_VAL_MIN_SAFE, SERVO_VAL_MAX_SAFE);
+    if (safe_target == s_slots[id].stop_val) {
+        return;
     }
-    if (s_active_servo == (uint8_t)servo_id) {
-        s_active_servo = ACTIVE_SERVO_NONE;
+    s_slots[id].queued         = true;
+    s_slots[id].queued_target  = safe_target;
+    s_slots[id].queued_hold_ms = (hold_ms > 2000U) ? 2000U : hold_ms;
+}
+
+void servo_start_hold(servo_id_t id, uint8_t target_val)
+{
+    if ((uint32_t)id >= (uint32_t)SERVO_COUNT) {
+        return;
+    }
+    for (uint32_t i = 0U; i < (uint32_t)SERVO_COUNT; i++) {
+        if (i != (uint32_t)id) {
+            force_slot_stop((servo_id_t)i);
+        }
+    }
+    begin_slot_pulse(id, target_val, MAX_CONTINUOUS_HOLD_MS, true);
+    /* Mark hold as continuous so ramp-up transitions into PHASE_HOLD_CONTINUOUS */
+    s_slots[id].hold_ms = 0xFFFFU;
+}
+
+void servo_release_hold(void)
+{
+    if (s_active >= (uint8_t)SERVO_COUNT) {
+        return;
+    }
+    servo_slot_t *s = &s_slots[s_active];
+    if (s->phase == PHASE_IDLE || s->phase == PHASE_RAMP_DOWN) {
+        return;
+    }
+    /* Smoothly decelerate from current_val back to stop_val (94)! */
+    s->peak_val      = s->current_val;
+    s->step_idx      = RAMP_STEPS_DEFAULT;
+    s->phase         = PHASE_RAMP_DOWN;
+    s->phase_tick_ms = HAL_GetTick();
+}
+
+void servo_set_neutral(servo_id_t id, uint8_t stop_val)
+{
+    if ((uint32_t)id >= (uint32_t)SERVO_COUNT) {
+        return;
+    }
+    uint8_t clamped = clamp_u8((int32_t)stop_val, 75U, 115U);
+    s_slots[id].stop_val = clamped;
+    if (s_slots[id].phase == PHASE_IDLE) {
+        write_servo_val(id, clamped);
+    }
+}
+
+uint8_t servo_get_neutral(servo_id_t id)
+{
+    if ((uint32_t)id >= (uint32_t)SERVO_COUNT) {
+        return SERVO_STOP_DEFAULT;
+    }
+    return s_slots[id].stop_val;
+}
+
+void servo_stop_one(servo_id_t id)
+{
+    if ((uint32_t)id >= (uint32_t)SERVO_COUNT) {
+        return;
+    }
+    force_slot_stop(id);
+    if (s_active == (uint8_t)id) {
+        s_active = ACTIVE_NONE;
     }
     HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
 }
@@ -328,24 +289,20 @@ void servo_stop_all(void)
 {
     s_demo_step = DEMO_IDLE;
     for (uint32_t i = 0U; i < (uint32_t)SERVO_COUNT; i++) {
-        s_servos[i].target_angle = s_servos[i].current_angle;
-        s_servos[i].moving       = false;
-        if (s_servos[i].pwm_on) {
-            write_angle_to_timer((servo_id_t)i, s_servos[i].current_angle);
-        }
+        force_slot_stop((servo_id_t)i);
     }
-    s_active_servo = ACTIVE_SERVO_NONE;
+    s_active = ACTIVE_NONE;
     HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
 }
 
 void servo_relax_all(void)
 {
-    s_demo_step        = DEMO_IDLE;
-    s_boot_stagger_done = true; /* Do not auto-restart PWM until next move */
+    s_demo_step = DEMO_IDLE;
     for (uint32_t i = 0U; i < (uint32_t)SERVO_COUNT; i++) {
-        servo_state_t *s = &s_servos[i];
-        s->target_angle  = s->current_angle;
-        s->moving        = false;
+        servo_slot_t *s = &s_slots[i];
+        s->phase        = PHASE_IDLE;
+        s->queued       = false;
+        s->current_val  = s->stop_val;
         if (s->htim != NULL) {
             __HAL_TIM_SET_COMPARE(s->htim, s->channel, 0U);
             if (s->pwm_on) {
@@ -354,158 +311,172 @@ void servo_relax_all(void)
             }
         }
     }
-    s_active_servo = ACTIVE_SERVO_NONE;
+    s_active = ACTIVE_NONE;
     HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
 }
 
 void servo_estop_from_isr(bool cut_pwm)
 {
-    s_estop_mode = cut_pwm ? 2U : 1U;
+    s_isr_estop = cut_pwm ? 2U : 1U;
 }
 
-float servo_get_angle(servo_id_t servo_id)
+uint8_t servo_get_current_val(servo_id_t id)
 {
-    if ((uint32_t)servo_id >= (uint32_t)SERVO_COUNT) {
-        return 0.0f;
+    if ((uint32_t)id >= (uint32_t)SERVO_COUNT) {
+        return SERVO_STOP_DEFAULT;
     }
-    return s_servos[servo_id].current_angle;
+    return s_slots[id].current_val;
 }
 
-static void step_single_servo(uint32_t idx, uint32_t now)
+int16_t servo_get_virtual_deg(servo_id_t id)
 {
-    servo_state_t *s = &s_servos[idx];
-    ensure_pwm_on((servo_id_t)idx);
+    if ((uint32_t)id >= (uint32_t)SERVO_COUNT) {
+        return 90;
+    }
+    return (int16_t)(s_slots[id].virtual_deg + 0.5f);
+}
 
-    uint32_t elapsed_ms = now - s->last_tick_ms;
-    if (elapsed_ms < SERVO_UPDATE_PERIOD_MS) {
+void servo_reset_virtual_home(void)
+{
+    for (uint32_t i = 0U; i < (uint32_t)SERVO_COUNT; i++) {
+        s_slots[i].virtual_deg = 90.0f;
+    }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Non-blocking 10 ms SmoothSingle State Machine (exact 30-step ramp math)    */
+/* -------------------------------------------------------------------------- */
+static void step_active_slot(servo_id_t id, uint32_t now)
+{
+    servo_slot_t *s = &s_slots[id];
+
+    if (s->phase == PHASE_RAMP_UP) {
+        if ((now - s->phase_tick_ms) < RAMP_DELAY_MS) {
+            return;
+        }
+        s->phase_tick_ms = now;
+        s->step_idx++;
+
+        int16_t diff = (int16_t)s->peak_val - (int16_t)s->ramp_start_val;
+        uint8_t val  = (uint8_t)((int16_t)s->ramp_start_val +
+                       ((diff * (int16_t)s->step_idx) / (int16_t)RAMP_STEPS_DEFAULT));
+        write_servo_val(id, val);
+        HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
+
+        /* Integrate approximate visual pose change for UI feedback */
+        s->virtual_deg += ((float)((int16_t)val - (int16_t)s->stop_val)) * 0.015f;
+        if (s->virtual_deg < 45.0f)  { s->virtual_deg = 45.0f; }
+        if (s->virtual_deg > 135.0f) { s->virtual_deg = 135.0f; }
+
+        if (s->step_idx >= RAMP_STEPS_DEFAULT) {
+            s->phase_tick_ms = now;
+            s->phase = (s->hold_ms == 0xFFFFU) ? PHASE_HOLD_CONTINUOUS : PHASE_HOLD;
+        }
         return;
     }
-    /* Cap elapsed_ms so even after any pause the step size stays tiny. */
-    if (elapsed_ms > 40U) {
-        elapsed_ms = SERVO_UPDATE_PERIOD_MS;
-    }
-    s->last_tick_ms = now;
 
-    float diff     = s->target_angle - s->current_angle;
-    float abs_diff = abs_f(diff);
-
-    /* S-curve velocity profile:
-     *   1) Ease-in over first 420 ms from standstill (eliminates start jerk)
-     *   2) Ease-out inside final SERVO_EASE_WINDOW_DEG (eliminates stop jerk) */
-    float eff_speed = s->speed_dps;
-    uint32_t since_start = now - s->move_start_ms;
-    if (since_start < 420U) {
-        float ramp_in = 0.25f + 0.75f * ((float)since_start / 420.0f);
-        eff_speed *= ramp_in;
-    }
-    if (abs_diff < SERVO_EASE_WINDOW_DEG) {
-        float scale = abs_diff / SERVO_EASE_WINDOW_DEG;
-        if (scale < 0.25f) {
-            scale = 0.25f;
+    if (s->phase == PHASE_HOLD) {
+        if ((now - s->phase_tick_ms) >= s->hold_ms) {
+            s->step_idx      = RAMP_STEPS_DEFAULT;
+            s->phase         = PHASE_RAMP_DOWN;
+            s->phase_tick_ms = now;
+        } else {
+            s->virtual_deg += ((float)((int16_t)s->current_val - (int16_t)s->stop_val)) * 0.002f;
+            if (s->virtual_deg < 45.0f)  { s->virtual_deg = 45.0f; }
+            if (s->virtual_deg > 135.0f) { s->virtual_deg = 135.0f; }
         }
-        eff_speed *= scale;
+        return;
     }
 
-    float max_step = eff_speed * ((float)elapsed_ms / 1000.0f);
+    if (s->phase == PHASE_HOLD_CONTINUOUS) {
+        /* Safety timeout so a lost release packet never spins forever */
+        if ((now - s->phase_tick_ms) >= MAX_CONTINUOUS_HOLD_MS) {
+            servo_release_hold();
+        } else {
+            s->virtual_deg += ((float)((int16_t)s->current_val - (int16_t)s->stop_val)) * 0.002f;
+            if (s->virtual_deg < 45.0f)  { s->virtual_deg = 45.0f; }
+            if (s->virtual_deg > 135.0f) { s->virtual_deg = 135.0f; }
+        }
+        return;
+    }
 
-    if (abs_diff <= max_step || abs_diff < 0.08f) {
-        s->current_angle = s->target_angle;
-        s->moving        = false;
-        HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
-    } else {
-        s->current_angle += (diff > 0.0f) ? max_step : -max_step;
+    if (s->phase == PHASE_RAMP_DOWN) {
+        if ((now - s->phase_tick_ms) < RAMP_DELAY_MS) {
+            return;
+        }
+        s->phase_tick_ms = now;
+        if (s->step_idx > 0U) {
+            s->step_idx--;
+        }
+
+        int16_t diff = (int16_t)s->peak_val - (int16_t)s->stop_val;
+        uint8_t val  = (uint8_t)((int16_t)s->stop_val +
+                       ((diff * (int16_t)s->step_idx) / (int16_t)RAMP_STEPS_DEFAULT));
+        write_servo_val(id, val);
         HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
-    }
 
-    write_angle_to_timer((servo_id_t)idx, s->current_angle);
+        s->virtual_deg += ((float)((int16_t)val - (int16_t)s->stop_val)) * 0.015f;
+        if (s->virtual_deg < 45.0f)  { s->virtual_deg = 45.0f; }
+        if (s->virtual_deg > 135.0f) { s->virtual_deg = 135.0f; }
+
+        if (s->step_idx == 0U) {
+            write_servo_val(id, s->stop_val);
+            s->phase = PHASE_IDLE;
+            HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
+        }
+    }
 }
 
 void servo_update(void)
 {
-    if (s_estop_mode != 0U) {
-        uint8_t mode = s_estop_mode;
-        s_estop_mode = 0U;
-        if (mode == 2U) {
-            servo_relax_all();
-        } else {
-            servo_stop_all();
-        }
+    if (s_isr_estop != 0U) {
+        uint8_t mode = s_isr_estop;
+        s_isr_estop  = 0U;
+        /* Both '@' and '!' immediately stop all servos at SERVO_STOP = 94;
+         * '!' additionally sets SERVO_STOP first so continuous servos brake,
+         * preventing uncontrolled coasting. */
+        (void)mode;
+        servo_stop_all();
         return;
     }
 
     uint32_t now = HAL_GetTick();
 
-    /* 1. Staggered initial PWM enable on boot (1 motor every 500 ms). */
-    if (!s_boot_stagger_done) {
-        bool all_on = true;
-        for (uint32_t i = 0U; i < (uint32_t)SERVO_COUNT; i++) {
-            if (!servo_is_enabled((servo_id_t)i)) {
-                continue;
-            }
-            if (!s_servos[i].pwm_on) {
-                if ((now - s_init_tick_ms) >= (i * SERVO_STARTUP_STAGGER_MS)) {
-                    ensure_pwm_on((servo_id_t)i);
-                    s_servos[i].last_tick_ms = now;
-                } else {
-                    all_on = false;
-                }
-            }
+    if (s_active < (uint8_t)SERVO_COUNT) {
+        step_active_slot((servo_id_t)s_active, now);
+        if (s_slots[s_active].phase == PHASE_IDLE) {
+            s_rr_cursor = (uint8_t)((s_active + 1U) % (uint8_t)SERVO_COUNT);
+            s_active    = ACTIVE_NONE;
+            s_gap_until = now + INTER_MOTOR_GAP_MS;
         }
-        if (all_on) {
-            s_boot_stagger_done = true;
-        }
+        return;
     }
 
-#if SERVO_SINGLE_MOTOR_AT_A_TIME
-    /* 2. Strict one-motor-at-a-time scheduler with calm inter-motor pause. */
-    if (s_active_servo < (uint8_t)SERVO_COUNT) {
-        if (!s_servos[s_active_servo].moving) {
-            s_rr_cursor            = (uint8_t)((s_active_servo + 1U) % (uint8_t)SERVO_COUNT);
-            s_active_servo         = ACTIVE_SERVO_NONE;
-            s_inter_motor_until_ms = now + SERVO_INTER_MOTOR_PAUSE_MS;
+    /* Pick next queued pulse (strictly 1 motor at a time after calm gap) */
+    if ((int32_t)(now - s_gap_until) < 0) {
+        return;
+    }
+    for (uint32_t k = 0U; k < (uint32_t)SERVO_COUNT; k++) {
+        uint8_t cand = (uint8_t)((s_rr_cursor + k) % (uint32_t)SERVO_COUNT);
+        if (s_slots[cand].queued) {
+            begin_slot_pulse(
+                (servo_id_t)cand,
+                s_slots[cand].queued_target,
+                s_slots[cand].queued_hold_ms,
+                false
+            );
+            break;
         }
     }
-
-    if (s_active_servo == ACTIVE_SERVO_NONE) {
-        /* Respect calm pause between consecutive motors */
-        if ((int32_t)(now - s_inter_motor_until_ms) < 0) {
-            return;
-        }
-        for (uint32_t k = 0U; k < (uint32_t)SERVO_COUNT; k++) {
-            uint8_t cand = (uint8_t)((s_rr_cursor + k) % (uint32_t)SERVO_COUNT);
-            if (s_servos[cand].moving) {
-                s_active_servo                = cand;
-                s_servos[cand].last_tick_ms   = now;
-                s_servos[cand].move_start_ms  = now;
-                break;
-            }
-        }
-    }
-
-    if (s_active_servo < (uint8_t)SERVO_COUNT) {
-        step_single_servo((uint32_t)s_active_servo, now);
-    }
-#else
-    for (uint32_t i = 0U; i < (uint32_t)SERVO_COUNT; i++) {
-        if (s_servos[i].moving) {
-            step_single_servo(i, now);
-        }
-    }
-#endif
-}
-
-bool servo_is_moving(servo_id_t servo_id)
-{
-    if ((uint32_t)servo_id >= (uint32_t)SERVO_COUNT) {
-        return false;
-    }
-    return s_servos[servo_id].moving;
 }
 
 bool servo_any_moving(void)
 {
+    if (s_active < (uint8_t)SERVO_COUNT) {
+        return true;
+    }
     for (uint32_t i = 0U; i < (uint32_t)SERVO_COUNT; i++) {
-        if (s_servos[i].moving) {
+        if (s_slots[i].phase != PHASE_IDLE || s_slots[i].queued) {
             return true;
         }
     }
@@ -513,15 +484,15 @@ bool servo_any_moving(void)
 }
 
 /* -------------------------------------------------------------------------- */
-/* Sequential 1-motor-per-step Pick & Place Demo                              */
+/* Non-blocking 1-motor-at-a-time Demo using exact smooth MoveSingle pulses   */
 /* -------------------------------------------------------------------------- */
 void servo_demo_start(void)
 {
     if (s_demo_step != DEMO_IDLE) {
         return;
     }
-    s_demo_step = DEMO_OPEN_BEFORE_PICK;
-    servo_move_exclusive(SERVO_CLAW, SERVO_CLAW_OPEN_DEG, DEMO_CLAW_SPEED_DPS);
+    s_demo_step = DEMO_STEP_BASE_LEFT;
+    servo_move_pulse(SERVO_BASE, BASE_LEFT_VAL, BASE_HOLD_TIME_MS);
 }
 
 void servo_demo_stop(void)
@@ -536,108 +507,54 @@ bool servo_demo_is_running(void)
 
 void servo_demo_update(void)
 {
-    if (s_demo_step == DEMO_IDLE) {
+    if (s_demo_step == DEMO_IDLE || servo_any_moving()) {
+        return;
+    }
+    uint32_t now = HAL_GetTick();
+    if ((int32_t)(now - s_demo_wait) < 0) {
         return;
     }
 
     switch (s_demo_step) {
-    case DEMO_OPEN_BEFORE_PICK:
-        if (!servo_any_moving()) {
-            s_demo_step = DEMO_LIFT_SHOULDER_1;
-            servo_move_exclusive(SERVO_SHOULDER, DEMO_LIFT_SHOULDER_DEG, DEMO_MOVE_SPEED_DPS);
-        }
+    case DEMO_STEP_BASE_LEFT:
+        s_demo_step = DEMO_STEP_SHOULDER_DOWN;
+        s_demo_wait = now + 250U;
+        servo_move_pulse(SERVO_SHOULDER, SHOULDER_DOWN_VAL, ARM_HOLD_TIME_MS);
         break;
-    case DEMO_LIFT_SHOULDER_1:
-        if (!servo_any_moving()) {
-            s_demo_step = DEMO_LIFT_ELBOW_1;
-            servo_move_exclusive(SERVO_ELBOW, DEMO_LIFT_ELBOW_DEG, DEMO_MOVE_SPEED_DPS);
-        }
+    case DEMO_STEP_SHOULDER_DOWN:
+        s_demo_step = DEMO_STEP_ELBOW_FWD;
+        s_demo_wait = now + 250U;
+        servo_move_pulse(SERVO_ELBOW, ELBOW_FORWARD_VAL, ELBOW_HOLD_TIME_MS);
         break;
-    case DEMO_LIFT_ELBOW_1:
-        if (!servo_any_moving()) {
-            s_demo_step = DEMO_ROTATE_TO_PICK;
-            servo_move_exclusive(SERVO_BASE, DEMO_PICK_BASE_DEG, DEMO_MOVE_SPEED_DPS);
-        }
+    case DEMO_STEP_ELBOW_FWD:
+        s_demo_step = DEMO_STEP_CLAW_CLOSE;
+        s_demo_wait = now + 250U;
+        servo_move_pulse(SERVO_CLAW, CLAW_CLOSE_VAL, CLAW_HOLD_TIME_MS);
         break;
-    case DEMO_ROTATE_TO_PICK:
-        if (!servo_any_moving()) {
-            s_demo_step = DEMO_LOWER_SHOULDER_PICK;
-            servo_move_exclusive(SERVO_SHOULDER, DEMO_LOWER_SHOULDER_DEG, DEMO_MOVE_SPEED_DPS);
-        }
+    case DEMO_STEP_CLAW_CLOSE:
+        s_demo_step = DEMO_STEP_SHOULDER_UP;
+        s_demo_wait = now + 250U;
+        servo_move_pulse(SERVO_SHOULDER, SHOULDER_UP_VAL, ARM_HOLD_TIME_MS);
         break;
-    case DEMO_LOWER_SHOULDER_PICK:
-        if (!servo_any_moving()) {
-            s_demo_step = DEMO_LOWER_ELBOW_PICK;
-            servo_move_exclusive(SERVO_ELBOW, DEMO_LOWER_ELBOW_DEG, DEMO_MOVE_SPEED_DPS);
-        }
+    case DEMO_STEP_SHOULDER_UP:
+        s_demo_step = DEMO_STEP_ELBOW_BACK;
+        s_demo_wait = now + 250U;
+        servo_move_pulse(SERVO_ELBOW, ELBOW_BACKWARD_VAL, ELBOW_HOLD_TIME_MS);
         break;
-    case DEMO_LOWER_ELBOW_PICK:
-        if (!servo_any_moving()) {
-            s_demo_step = DEMO_CLOSE_CLAW;
-            servo_move_exclusive(SERVO_CLAW, SERVO_CLAW_CLOSED_DEG, DEMO_CLAW_SPEED_DPS);
-        }
+    case DEMO_STEP_ELBOW_BACK:
+        s_demo_step = DEMO_STEP_BASE_RIGHT;
+        s_demo_wait = now + 250U;
+        servo_move_pulse(SERVO_BASE, BASE_RIGHT_VAL, BASE_HOLD_TIME_MS);
         break;
-    case DEMO_CLOSE_CLAW:
-        if (!servo_any_moving()) {
-            s_demo_step     = DEMO_SETTLE_GRASP;
-            s_demo_timer_ms = HAL_GetTick();
-        }
+    case DEMO_STEP_BASE_RIGHT:
+        s_demo_step = DEMO_STEP_CLAW_OPEN;
+        s_demo_wait = now + 250U;
+        servo_move_pulse(SERVO_CLAW, CLAW_OPEN_VAL, CLAW_HOLD_TIME_MS);
         break;
-    case DEMO_SETTLE_GRASP:
-        if ((HAL_GetTick() - s_demo_timer_ms) >= DEMO_SETTLE_MS) {
-            s_demo_step = DEMO_LIFT_SHOULDER_2;
-            servo_move_exclusive(SERVO_SHOULDER, DEMO_LIFT_SHOULDER_DEG, DEMO_MOVE_SPEED_DPS);
-        }
-        break;
-    case DEMO_LIFT_SHOULDER_2:
-        if (!servo_any_moving()) {
-            s_demo_step = DEMO_LIFT_ELBOW_2;
-            servo_move_exclusive(SERVO_ELBOW, DEMO_LIFT_ELBOW_DEG, DEMO_MOVE_SPEED_DPS);
-        }
-        break;
-    case DEMO_LIFT_ELBOW_2:
-        if (!servo_any_moving()) {
-            s_demo_step = DEMO_ROTATE_TO_PLACE;
-            servo_move_exclusive(SERVO_BASE, DEMO_PLACE_BASE_DEG, DEMO_MOVE_SPEED_DPS);
-        }
-        break;
-    case DEMO_ROTATE_TO_PLACE:
-        if (!servo_any_moving()) {
-            s_demo_step = DEMO_LOWER_SHOULDER_PLACE;
-            servo_move_exclusive(SERVO_SHOULDER, DEMO_LOWER_SHOULDER_DEG, DEMO_MOVE_SPEED_DPS);
-        }
-        break;
-    case DEMO_LOWER_SHOULDER_PLACE:
-        if (!servo_any_moving()) {
-            s_demo_step = DEMO_LOWER_ELBOW_PLACE;
-            servo_move_exclusive(SERVO_ELBOW, DEMO_LOWER_ELBOW_DEG, DEMO_MOVE_SPEED_DPS);
-        }
-        break;
-    case DEMO_LOWER_ELBOW_PLACE:
-        if (!servo_any_moving()) {
-            s_demo_step = DEMO_OPEN_CLAW;
-            servo_move_exclusive(SERVO_CLAW, SERVO_CLAW_OPEN_DEG, DEMO_CLAW_SPEED_DPS);
-        }
-        break;
-    case DEMO_OPEN_CLAW:
-        if (!servo_any_moving()) {
-            s_demo_step     = DEMO_SETTLE_RELEASE;
-            s_demo_timer_ms = HAL_GetTick();
-        }
-        break;
-    case DEMO_SETTLE_RELEASE:
-        if ((HAL_GetTick() - s_demo_timer_ms) >= DEMO_SETTLE_MS) {
-            s_demo_step = DEMO_RETURN_HOME;
-            servo_home(SERVO_HOME_SPEED_DPS);
-        }
-        break;
-    case DEMO_RETURN_HOME:
-        if (!servo_any_moving()) {
-            s_demo_step = DEMO_IDLE;
-        }
-        break;
+    case DEMO_STEP_CLAW_OPEN:
     default:
         s_demo_step = DEMO_IDLE;
+        servo_stop_all();
         break;
     }
 }

@@ -1,12 +1,15 @@
-"""Real-time playback of a computed motion (frames x 4 angles) to the arm.
+"""Real-time playback of a computed motion (frames x 4 virtual angles) to the
+continuous-rotation servo arm.
 
 In `single_motor` mode (default ON), playback moves STRICTLY ONE motor at a
-time at a slow, smooth speed (`stream_speed`, default 22 deg/s):
+time using the proven smooth ramp-hold-ramp pulse (J<id>,<val>,<hold_ms>):
   1. Picks ONE motor (`active_motor`, or `only_motor` if locked to 0..3).
-  2. Commands that single motor to its signal target angle and interpolates
-     ONLY that motor smoothly while the other 3 motors remain 100% motionless.
-  3. Waits the full physical travel time + a 0.45 s calm dwell pause before
-     switching the turn to the next motor.
+  2. Compares the signal's target angle against `self.pose[am]`.
+  3. If |delta| >= 3 deg, sends J<am>,<70 or 110>,<hold_ms> (60..200 ms) so
+     the firmware smoothly ramps 94 -> peak (300 ms), holds, and ramps back
+     -> 94 (300 ms).
+  4. Waits the full ramp + hold + ramp + 0.25 s calm pause (~1.0 s) before
+     switching to the next motor.
 """
 
 from __future__ import annotations
@@ -15,12 +18,17 @@ import threading
 import time
 
 from config import (
+    DEFAULT_HOLD_MS,
+    DEFAULT_PULSE_POWER,
     DEFAULT_STREAM_SPEED,
     HOME_POSE,
     INTER_MOTOR_DWELL_S,
     PLAYER_TICK_S,
+    RAMP_DURATION_S,
+    SERVO_STOP_DEFAULT,
     SERVOS,
     SINGLE_MOTOR_DEFAULT,
+    compute_pulse_val,
 )
 
 
@@ -37,8 +45,14 @@ class Player:
         self.only_motor: int = -1     # -1 = sequential 1-by-1 across all 4; 0..3 = lock to 1 motor
         self.active_motor: int = 0
         self._turn_target: float | None = None
+        self._turn_start_pose: float = 90.0
+        self._turn_elapsed: float = 0.0
+        self._turn_pulse_dur: float = 0.0
         self._turn_dwell: float = 0.0
         self.stream_speed = DEFAULT_STREAM_SPEED
+        self.pulse_power = DEFAULT_PULSE_POWER
+        self.hold_ms = DEFAULT_HOLD_MS
+        self.neutrals = [SERVO_STOP_DEFAULT] * len(SERVOS)
         self.pose = list(HOME_POSE)
         self._lock = threading.Lock()
         threading.Thread(target=self._run, daemon=True).start()
@@ -49,6 +63,8 @@ class Player:
             self.motion = motion
             self.t = 0.0
             self._turn_target = None
+            self._turn_elapsed = 0.0
+            self._turn_pulse_dur = 0.0
             self._turn_dwell = 0.0
             self.active_motor = self.only_motor if self.only_motor in (0, 1, 2, 3) else 0
             self.state = "stopped"
@@ -58,11 +74,11 @@ class Player:
             return False
         with self._lock:
             if self.state != "playing":
-                if self.link.connected:
-                    self.link.send(f"V{int(self.stream_speed)}")
                 if self.t >= self.motion.duration:
                     self.t = 0.0
                 self._turn_target = None
+                self._turn_elapsed = 0.0
+                self._turn_pulse_dur = 0.0
                 self._turn_dwell = 0.0
                 if self.only_motor in (0, 1, 2, 3):
                     self.active_motor = self.only_motor
@@ -70,15 +86,16 @@ class Player:
                 mode_tag = (
                     f"ONLY {SERVOS[self.only_motor]['name']}"
                     if self.only_motor in (0, 1, 2, 3)
-                    else ("1-by-1 slow sequential" if self.single_motor else "4-motor simultaneous")
+                    else ("1-by-1 smooth pulse" if self.single_motor else "sequential pulse")
                 )
-                self._log(f"Playback started ({self.stream_speed} deg/s, {mode_tag})", "ok")
+                self._log(f"Playback started (power={self.pulse_power}%, hold={self.hold_ms}ms, {mode_tag})", "ok")
         return True
 
     def pause(self):
         with self._lock:
             self.state = "paused"
             self._turn_target = None
+            self._turn_dwell = 0.0
             self.link.clear_queue()
 
     def stop(self):
@@ -86,6 +103,7 @@ class Player:
             self.state = "stopped"
             self.t = 0.0
             self._turn_target = None
+            self._turn_dwell = 0.0
             self.link.clear_queue()
 
     def set_only_motor(self, motor_idx: int):
@@ -113,6 +131,13 @@ class Player:
             self.active_motor = int(idx)
             self.pose[idx] = float(angle)
 
+    def nudge_visual_pose(self, idx: int, delta_deg: float):
+        """Update the visual pose indicator clamped to safe UI bounds."""
+        with self._lock:
+            s = SERVOS[idx]
+            self.active_motor = int(idx)
+            self.pose[idx] = max(float(s["min"]), min(float(s["max"]), self.pose[idx] + float(delta_deg)))
+
     def set_manual_pose(self, pose):
         with self._lock:
             if self.state == "playing":
@@ -130,31 +155,46 @@ class Player:
             self.active_motor = self.only_motor
         am = self.active_motor % len(SERVOS)
 
-        # Start of this motor's turn: latch ONE clean target angle & send ONCE
+        # Start of this motor's turn: compute delta & emit ONE smooth ramp pulse
         if self._turn_target is None:
             idx = min(int(self.t / m.dt), len(m.angles) - 1)
             target = float(round(m.angles[idx][am]))
+            cur = self.pose[am]
+            delta = target - cur
             self._turn_target = target
+            self._turn_start_pose = cur
+            self._turn_elapsed = 0.0
             self._turn_dwell = 0.0
-            cmd_char = SERVOS[am]["cmd"]
-            self.link.clear_queue()
-            if self.link.connected:
-                self.link.send(f"V{int(self.stream_speed)}", quiet=True)
-                self.link.send(f"{cmd_char}{int(round(target))}")
 
-        # Smoothly advance UI readout at stream_speed to match physical motor
-        cur = self.pose[am]
-        diff = self._turn_target - cur
-        max_step = max(4.0, float(self.stream_speed)) * dt
-        if abs(diff) > max_step:
-            self.pose[am] = cur + (max_step if diff > 0 else -max_step)
+            if abs(delta) >= 3.0:
+                sign = 1 if delta > 0 else -1
+                val = compute_pulse_val(am, sign, self.neutrals[am], self.pulse_power)
+                hold_ms = int(max(60, min(200, 50 + abs(delta) * 4.0)))
+                self._turn_pulse_dur = (2.0 * RAMP_DURATION_S) + (hold_ms / 1000.0)
+                self.link.clear_queue()
+                if self.link.connected:
+                    self.link.send(f"J{am},{val},{hold_ms}")
+            else:
+                # Tiny delta -> skip pulse so motor stays calm at 94
+                self._turn_pulse_dur = 0.0
+                self.pose[am] = target
+
+        # Animate visual pose smoothly across the full physical pulse duration
+        if self._turn_pulse_dur > 0.0 and self._turn_elapsed < self._turn_pulse_dur:
+            self._turn_elapsed += dt
+            frac = min(1.0, self._turn_elapsed / self._turn_pulse_dur)
+            # Smoothstep matches ramp-up / hold / ramp-down visually
+            s_frac = frac * frac * (3.0 - 2.0 * frac)
+            self.pose[am] = self._turn_start_pose + (self._turn_target - self._turn_start_pose) * s_frac
             return
 
-        # Reached target: hold completely still for INTER_MOTOR_DWELL_S before next motor!
+        # Pulse finished & servo back at SERVO_STOP (94): wait calm pause before next motor
         self.pose[am] = self._turn_target
         self._turn_dwell += dt
         if self._turn_dwell >= INTER_MOTOR_DWELL_S:
             self._turn_target = None
+            self._turn_elapsed = 0.0
+            self._turn_pulse_dur = 0.0
             self._turn_dwell = 0.0
             if self.only_motor not in (0, 1, 2, 3):
                 self.active_motor = (self.active_motor + 1) % len(SERVOS)
@@ -177,12 +217,8 @@ class Player:
                             self._turn_target = None
                             self._log("Playback finished", "info")
                     if self.state == "playing":
-                        if self.single_motor:
-                            self._step_single_motor_turn(dt)
-                        else:
-                            idx = min(int(self.t / m.dt), len(self.motion.angles) - 1)
-                            self.pose = [float(a) for a in self.motion.angles[idx]]
-                            self.link.queue_pose(self.pose)
+                        # Always enforce strict 1-motor-at-a-time ramp pulses on continuous servos
+                        self._step_single_motor_turn(dt)
             self.link.pump()
 
     def status(self):
@@ -198,4 +234,7 @@ class Player:
             "active_motor": self.active_motor,
             "active_motor_name": SERVOS[self.active_motor % len(SERVOS)]["name"],
             "stream_speed": self.stream_speed,
+            "pulse_power": self.pulse_power,
+            "hold_ms": self.hold_ms,
+            "neutrals": list(self.neutrals),
         }

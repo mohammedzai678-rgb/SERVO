@@ -78,9 +78,19 @@ def run_verification(samples_dir: str):
     assert cfg["servos"][1]["min"] == 60 and cfg["servos"][1]["max"] == 120 and "D11" in cfg["servos"][1]["pin"]
     assert cfg["servos"][2]["min"] == 60 and cfg["servos"][2]["max"] == 120 and "D10" in cfg["servos"][2]["pin"]
     assert cfg["servos"][3]["min"] == 60 and cfg["servos"][3]["max"] == 110 and "D6" in cfg["servos"][3]["pin"]
-    # Verify directional route
-    rdir = client.post("/api/direction", json={"dir": "base_left", "mode": "step", "step": 6, "speed": 14}).get_json()
-    assert rdir["ok"] and rdir["target"] == 84
+    # Verify continuous-servo directional smooth pulse route (default 94 -> 70/110 -> 94)
+    rdir = client.post("/api/direction", json={"dir": "base_left", "mode": "step", "hold_ms": 120, "power": 100}).get_json()
+    assert rdir["ok"] and rdir["cmd"] == "L" and rdir["val"] == 70 and rdir["neutral"] == 94, rdir
+    rdir2 = client.post("/api/direction", json={"dir": "base_right", "mode": "step", "hold_ms": 150, "power": 100}).get_json()
+    assert rdir2["ok"] and rdir2["cmd"] == "J0,110,150" and rdir2["val"] == 110, rdir2
+    rdir_hold = client.post("/api/direction", json={"dir": "shoulder_up", "mode": "hold", "power": 100}).get_json()
+    assert rdir_hold["ok"] and rdir_hold["cmd"] == "K1,70", rdir_hold
+    rdir_rel = client.post("/api/direction", json={"dir": "release"}).get_json()
+    assert rdir_rel["ok"] and rdir_rel["cmd"] == "KR", rdir_rel
+    rneut = client.post("/api/neutral", json={"servo": 0, "stop_val": 94}).get_json()
+    assert rneut["ok"] and rneut["stop_val"] == 94, rneut
+    # Reset hold_ms back to default 120 after test
+    client.post("/api/direction", json={"dir": "stop", "hold_ms": 120, "power": 100})
 
     for fn in ["brain_eeg_8ch.csv", "openbci_motor_imagery.txt", "arm_silhouette.png", "neural_choreography.txt"]:
         with open(os.path.join(samples_dir, fn), "rb") as fh:

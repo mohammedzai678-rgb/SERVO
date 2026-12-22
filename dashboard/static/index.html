@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NEURO-ARM // 4-DOF STM32 + ESP32 Beast Dashboard</title>
-  <link rel="stylesheet" href="/static/styles.css?v=7">
+  <link rel="stylesheet" href="/static/styles.css?v=8">
 </head>
 <body>
   <header class="topbar">
@@ -52,9 +52,16 @@
       </div>
 
       <div class="speed-row">
-        <label for="manualSpeed">All-Motor Speed (Ultra-Slow)</label>
-        <input id="manualSpeed" type="range" min="2" max="25" value="6">
-        <span id="manualSpeedVal">6 &deg;/s</span>
+        <label for="manualPower">Pulse Power</label>
+        <input id="manualPower" type="range" min="40" max="100" step="5" value="100">
+        <span id="manualPowerVal">100%</span>
+        <label for="manualHold" style="margin-left:10px">Hold</label>
+        <input id="manualHold" type="range" min="60" max="300" step="10" value="120">
+        <span id="manualHoldVal">120 ms</span>
+        <span style="margin-left:10px;font-size:11px;color:var(--muted)">Stop Trim:</span>
+        <button type="button" class="btn" id="mainTrimDec" style="padding:2px 7px">-</button>
+        <b id="mainTrimVal" class="mono" style="color:var(--cyan)">94</b>
+        <button type="button" class="btn" id="mainTrimInc" style="padding:2px 7px">+</button>
       </div>
 
       <div id="servoCards" class="servo-cards"></div>
@@ -177,7 +184,7 @@
         <div class="console-head">
           <span>LIVE STM32 / ESP32 COMMAND STREAM</span>
           <form id="rawForm" class="raw-form">
-            <input id="rawInput" type="text" placeholder="Send raw command: B90, A90,110,80,180, V180, H, D1, ?">
+            <input id="rawInput" type="text" placeholder="Raw cmd: L, R, U, D, F, B, O, C, S (stop@94), J0,70,120, N0,94, D1, ?">
             <button type="submit" class="btn">Send</button>
           </form>
         </div>
@@ -186,6 +193,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

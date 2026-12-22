@@ -1,8 +1,8 @@
 /**
  * @file    uart_cmd.c
- * @brief   Interrupt-driven multi-UART RX ring buffer and ASCII command parser.
- *          Accepts commands simultaneously from USB ST-LINK (USART2) and
- *          ESP32 Wireless Bridge (USART1 on D8/D2), replying on the same port.
+ * @brief   Multi-UART command parser supporting BOTH the proven single-letter
+ *          continuous-servo commands (L, R, U, D, F, B, O, C, S) AND dashboard
+ *          smooth pulse/hold/calibration commands (J, K, KR, N, D1, STOP, !, ?).
  */
 
 #include "uart_cmd.h"
@@ -26,11 +26,7 @@ typedef struct {
 
 static uart_port_t s_ports[UART_CMD_MAX_PORTS];
 static uint32_t    s_num_ports = 0U;
-static float       s_speed_dps = UART_CMD_DEFAULT_SPEED_DPS;
 
-/* -------------------------------------------------------------------------- */
-/* Local helpers                                                              */
-/* -------------------------------------------------------------------------- */
 static uart_port_t *find_port(UART_HandleTypeDef *huart)
 {
     for (uint32_t i = 0U; i < s_num_ports; i++) {
@@ -39,6 +35,16 @@ static uart_port_t *find_port(UART_HandleTypeDef *huart)
         }
     }
     return NULL;
+}
+
+static void flush_port_rx(uart_port_t *port)
+{
+    if (port == NULL) {
+        return;
+    }
+    port->tail     = port->head;
+    port->line_len = 0U;
+    port->overflow = false;
 }
 
 static void send_reply(UART_HandleTypeDef *huart, const char *msg)
@@ -71,15 +77,6 @@ static bool parse_uint(const char **pp, long max_val, long *out)
     return true;
 }
 
-static bool parse_angle_arg(const char *str, long *out_angle)
-{
-    const char *p = str;
-    if (!parse_uint(&p, 180L, out_angle)) {
-        return false;
-    }
-    return (*p == '\0');
-}
-
 static bool str_ieq(const char *a, const char *b)
 {
     while (*a != '\0' && *b != '\0') {
@@ -92,83 +89,117 @@ static bool str_ieq(const char *a, const char *b)
     return (*a == '\0' && *b == '\0');
 }
 
-static void cmd_single(UART_HandleTypeDef *huart, servo_id_t id, const char *arg)
+/** @brief "J<id>,<val>,<hold_ms>" -> smooth 30-step ramp 94 -> val -> hold -> 94 */
+static void cmd_jog_pulse(UART_HandleTypeDef *huart, const char *arg, bool queued)
 {
-    long angle = 0L;
-    if (!parse_angle_arg(arg, &angle)) {
-        reply_err(huart);
-        return;
+    long id = 0L, val = 0L, hold = 120L;
+    const char *p = arg;
+    if (!parse_uint(&p, 3L, &id) || *p != ',') { reply_err(huart); return; }
+    p++;
+    if (!parse_uint(&p, 180L, &val)) { reply_err(huart); return; }
+    if (*p == ',') {
+        p++;
+        if (!parse_uint(&p, 2000L, &hold)) { reply_err(huart); return; }
     }
+    if (*p != '\0') { reply_err(huart); return; }
+
     servo_demo_stop();
-    /* Exclusive move ensures ONLY this motor moves immediately (no overlap). */
-    servo_move_exclusive(id, (float)angle, s_speed_dps);
+    if (queued) {
+        servo_queue_pulse((servo_id_t)id, (uint8_t)val, (uint16_t)hold);
+    } else {
+        servo_move_pulse((servo_id_t)id, (uint8_t)val, (uint16_t)hold);
+    }
     reply_ok(huart);
 }
 
-static void cmd_all(UART_HandleTypeDef *huart, const char *arg)
+/** @brief "K<id>,<val>" -> smooth ramp 94 -> val and hold until "KR" or "STOP" */
+static void cmd_hold(UART_HandleTypeDef *huart, const char *arg)
 {
-    long vals[SERVO_COUNT];
-    const char *p = arg;
-
-    for (uint32_t i = 0U; i < (uint32_t)SERVO_COUNT; i++) {
-        if (!parse_uint(&p, 180L, &vals[i])) {
-            reply_err(huart);
-            return;
-        }
-        if (i < ((uint32_t)SERVO_COUNT - 1U)) {
-            if (*p != ',') {
-                reply_err(huart);
-                return;
-            }
-            p++;
-        }
+    if (str_ieq(arg, "R")) {
+        servo_release_hold();
+        reply_ok(huart);
+        return;
     }
-    if (*p != '\0') {
+    long id = 0L, val = 0L;
+    const char *p = arg;
+    if (!parse_uint(&p, 3L, &id) || *p != ',') { reply_err(huart); return; }
+    p++;
+    if (!parse_uint(&p, 180L, &val) || *p != '\0') { reply_err(huart); return; }
+
+    servo_demo_stop();
+    servo_start_hold((servo_id_t)id, (uint8_t)val);
+    reply_ok(huart);
+}
+
+/** @brief "N<id>,<stop_val>" -> calibrate neutral SERVO_STOP (default 94) */
+static void cmd_neutral(UART_HandleTypeDef *huart, const char *arg)
+{
+    long id = 0L, val = 0L;
+    const char *p = arg;
+    if (!parse_uint(&p, 3L, &id) || *p != ',') { reply_err(huart); return; }
+    p++;
+    if (!parse_uint(&p, 130L, &val) || *p != '\0') { reply_err(huart); return; }
+
+    servo_set_neutral((servo_id_t)id, (uint8_t)val);
+    reply_ok(huart);
+}
+
+/**
+ * @brief Compatibility for positional-style "B<deg>" / "S<deg>" / "E<deg>" / "G<deg>":
+ *        compares requested virtual angle against tracked virtual_deg and runs
+ *        a proportional smooth MoveSingle pulse (94 -> 70/110 -> hold -> 94)!
+ */
+static void cmd_virtual_angle(UART_HandleTypeDef *huart, servo_id_t id, const char *arg)
+{
+    long target_deg = 0L;
+    const char *p = arg;
+    if (!parse_uint(&p, 180L, &target_deg) || *p != '\0') {
         reply_err(huart);
         return;
     }
-
+    int16_t cur_deg = servo_get_virtual_deg(id);
+    int16_t delta   = (int16_t)target_deg - cur_deg;
     servo_demo_stop();
-    for (uint32_t i = 0U; i < (uint32_t)SERVO_COUNT; i++) {
-        servo_move_smooth((servo_id_t)i, (float)vals[i], s_speed_dps);
+    if (delta > -2 && delta < 2) {
+        servo_stop_one(id);
+        reply_ok(huart);
+        return;
     }
+    uint8_t stop_v = servo_get_neutral(id);
+    uint8_t dir_v  = (delta < 0) ? (uint8_t)(stop_v - 22U) : (uint8_t)(stop_v + 16U);
+    uint16_t abs_d = (uint16_t)((delta < 0) ? -delta : delta);
+    uint16_t hold  = (uint16_t)(40U + abs_d * 8U);
+    if (hold > 450U) { hold = 450U; }
+    servo_move_pulse(id, dir_v, hold);
     reply_ok(huart);
 }
 
 static void cmd_query(UART_HandleTypeDef *huart)
 {
-    char buf[40];
+    char buf[48];
     snprintf(buf, sizeof(buf), "P%d,%d,%d,%d\r\n",
-             (int)(servo_get_angle(SERVO_BASE) + 0.5f),
-             (int)(servo_get_angle(SERVO_SHOULDER) + 0.5f),
-             (int)(servo_get_angle(SERVO_ELBOW) + 0.5f),
-             (int)(servo_get_angle(SERVO_CLAW) + 0.5f));
+             (int)servo_get_virtual_deg(SERVO_BASE),
+             (int)servo_get_virtual_deg(SERVO_SHOULDER),
+             (int)servo_get_virtual_deg(SERVO_ELBOW),
+             (int)servo_get_virtual_deg(SERVO_CLAW));
     send_reply(huart, buf);
     reply_ok(huart);
 }
 
-static void flush_port_rx(uart_port_t *port)
-{
-    if (port == NULL) {
-        return;
-    }
-    port->tail     = port->head;
-    port->line_len = 0U;
-    port->overflow = false;
-}
-
 static void execute_line(UART_HandleTypeDef *huart, const char *line)
 {
-    if (str_ieq(line, "!") || str_ieq(line, "ESTOP") || str_ieq(line, "FREE")) {
+    /* Stop / Emergency Stop commands -> immediately set SERVO_STOP (94) */
+    if (str_ieq(line, "S") || str_ieq(line, "STOP") || str_ieq(line, "X") ||
+        str_ieq(line, "!") || str_ieq(line, "ESTOP")) {
         servo_demo_stop();
-        servo_relax_all();
+        servo_stop_all();
         flush_port_rx(find_port(huart));
         reply_ok(huart);
         return;
     }
-    if (str_ieq(line, "STOP") || str_ieq(line, "X")) {
+    if (str_ieq(line, "FREE")) {
         servo_demo_stop();
-        servo_stop_all();
+        servo_relax_all();
         flush_port_rx(find_port(huart));
         reply_ok(huart);
         return;
@@ -180,49 +211,94 @@ static void execute_line(UART_HandleTypeDef *huart, const char *line)
         return;
     }
 
+    /* Single-letter directional commands from proven reference code (1 motor at a time) */
+    if (line[1] == '\0') {
+        char ch = (char)toupper((unsigned char)line[0]);
+        switch (ch) {
+        case 'L':
+            servo_demo_stop();
+            servo_move_pulse(SERVO_BASE, BASE_LEFT_VAL, BASE_HOLD_TIME_MS);
+            reply_ok(huart);
+            return;
+        case 'R':
+            servo_demo_stop();
+            servo_move_pulse(SERVO_BASE, BASE_RIGHT_VAL, BASE_HOLD_TIME_MS);
+            reply_ok(huart);
+            return;
+        case 'U':
+            servo_demo_stop();
+            servo_move_pulse(SERVO_SHOULDER, SHOULDER_UP_VAL, ARM_HOLD_TIME_MS);
+            reply_ok(huart);
+            return;
+        case 'D':
+            servo_demo_stop();
+            servo_move_pulse(SERVO_SHOULDER, SHOULDER_DOWN_VAL, ARM_HOLD_TIME_MS);
+            reply_ok(huart);
+            return;
+        case 'F':
+            servo_demo_stop();
+            servo_move_pulse(SERVO_ELBOW, ELBOW_FORWARD_VAL, ELBOW_HOLD_TIME_MS);
+            reply_ok(huart);
+            return;
+        case 'B':
+            servo_demo_stop();
+            servo_move_pulse(SERVO_ELBOW, ELBOW_BACKWARD_VAL, ELBOW_HOLD_TIME_MS);
+            reply_ok(huart);
+            return;
+        case 'O':
+            servo_demo_stop();
+            servo_move_pulse(SERVO_CLAW, CLAW_OPEN_VAL, CLAW_HOLD_TIME_MS);
+            reply_ok(huart);
+            return;
+        case 'C':
+            servo_demo_stop();
+            servo_move_pulse(SERVO_CLAW, CLAW_CLOSE_VAL, CLAW_HOLD_TIME_MS);
+            reply_ok(huart);
+            return;
+        case 'H':
+            servo_demo_stop();
+            servo_stop_all();
+            servo_reset_virtual_home();
+            reply_ok(huart);
+            return;
+        case '?':
+            cmd_query(huart);
+            return;
+        default:
+            break;
+        }
+    }
+
     char cmd = (char)toupper((unsigned char)line[0]);
     const char *arg = &line[1];
 
     switch (cmd) {
-    case 'B': cmd_single(huart, SERVO_BASE, arg);     break;
-    case 'S': cmd_single(huart, SERVO_SHOULDER, arg); break;
-    case 'E': cmd_single(huart, SERVO_ELBOW, arg);    break;
-    case 'G': cmd_single(huart, SERVO_CLAW, arg);     break;
-    case 'A': cmd_all(huart, arg);                    break;
+    case 'J': cmd_jog_pulse(huart, arg, false); break;
+    case 'Q': cmd_jog_pulse(huart, arg, true);  break;
+    case 'K': cmd_hold(huart, arg);             break;
+    case 'N': cmd_neutral(huart, arg);          break;
+
+    case 'B': cmd_virtual_angle(huart, SERVO_BASE, arg);     break;
+    case 'S': cmd_virtual_angle(huart, SERVO_SHOULDER, arg); break;
+    case 'E': cmd_virtual_angle(huart, SERVO_ELBOW, arg);    break;
+    case 'G': cmd_virtual_angle(huart, SERVO_CLAW, arg);     break;
 
     case 'C':
         if (strcmp(arg, "0") == 0) {
             servo_demo_stop();
-            servo_move_exclusive(SERVO_CLAW, SERVO_CLAW_CLOSED_DEG, s_speed_dps);
+            servo_move_pulse(SERVO_CLAW, CLAW_CLOSE_VAL, CLAW_HOLD_TIME_MS);
             reply_ok(huart);
         } else if (strcmp(arg, "1") == 0) {
             servo_demo_stop();
-            servo_move_exclusive(SERVO_CLAW, SERVO_CLAW_OPEN_DEG, s_speed_dps);
+            servo_move_pulse(SERVO_CLAW, CLAW_OPEN_VAL, CLAW_HOLD_TIME_MS);
             reply_ok(huart);
         } else {
             reply_err(huart);
         }
         break;
 
-    case 'V': {
-        long speed = 0L;
-        const char *p = arg;
-        if (parse_uint(&p, (long)UART_CMD_MAX_SPEED_DPS, &speed) && *p == '\0' && speed > 0L) {
-            s_speed_dps = (float)speed;
-            reply_ok(huart);
-        } else {
-            reply_err(huart);
-        }
-        break;
-    }
-
-    case 'H':
-        if (*arg != '\0') {
-            reply_err(huart);
-            return;
-        }
-        servo_demo_stop();
-        servo_home(SERVO_HOME_SPEED_DPS);
+    case 'V':
+        /* Speed config ack (speed is governed by smooth 30-step ramp profile) */
         reply_ok(huart);
         break;
 
@@ -239,27 +315,15 @@ static void execute_line(UART_HandleTypeDef *huart, const char *line)
         }
         break;
 
-    case '?':
-        if (*arg != '\0') {
-            reply_err(huart);
-            return;
-        }
-        cmd_query(huart);
-        break;
-
     default:
         reply_err(huart);
         break;
     }
 }
 
-/* -------------------------------------------------------------------------- */
-/* Public API & HAL callbacks                                                 */
-/* -------------------------------------------------------------------------- */
 void uart_cmd_init(UART_HandleTypeDef *huart)
 {
     s_num_ports = 0U;
-    s_speed_dps = UART_CMD_DEFAULT_SPEED_DPS;
     uart_cmd_add_port(huart);
 }
 
@@ -285,7 +349,6 @@ void uart_cmd_process(void)
             if (ch == '\r') {
                 continue;
             }
-
             if (ch == '\n') {
                 if (port->overflow) {
                     reply_err(port->huart);
@@ -297,7 +360,6 @@ void uart_cmd_process(void)
                 port->overflow = false;
                 continue;
             }
-
             if (!port->overflow) {
                 if (port->line_len < (UART_CMD_LINE_MAX_LEN - 1U)) {
                     port->line[port->line_len++] = (char)ch;
@@ -316,9 +378,7 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
         return;
     }
 
-    /* Instant hardware ISR stop:
-     *   '!' = cut PWM immediately (E-STOP)
-     *   '@' = freeze all joints in place immediately (STOP / Pause) */
+    /* Instant ISR stop on '!' or '@' -> immediately sets SERVO_STOP = 94 */
     if (port->rx_byte == (uint8_t)'!' || port->rx_byte == (uint8_t)'@') {
         bool cut_pwm   = (port->rx_byte == (uint8_t)'!');
         port->head     = 0U;
@@ -345,7 +405,6 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
     if (port == NULL) {
         return;
     }
-
     __HAL_UART_CLEAR_OREFLAG(huart);
     HAL_UART_Receive_IT(huart, &port->rx_byte, 1U);
 }

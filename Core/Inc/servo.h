@@ -1,15 +1,21 @@
 /**
  * @file    servo.h
- * @brief   Ultra-smooth 100 Hz SG90 servo driver with soft ease-out and strict
- *          one-motor-at-a-time execution for STM32F4xxRE on Nucleo 5V power.
+ * @brief   Non-blocking smooth ramp-hold-return driver for continuous-rotation
+ *          SG90 servos on STM32F4xxRE (NUCLEO-F401RE / NUCLEO-F446RE).
+ *
+ * Matches the proven hardware calibration:
+ *   - Pulse formula : 500 + (value * 1900) / 180  (us)
+ *   - SERVO_STOP    : 94  (1492 us neutral deadband stop)
+ *   - Directions    : 70 (Left / Up / Forward / Close), 110 (Right / Down / Backward / Open)
+ *   - Ramp profile  : 30 steps x 10 ms up -> 120 ms hold -> 30 steps x 10 ms down -> 94
+ *   - Strictly ONE motor moves at a time.
  *
  * Pin / Timer mapping:
  *   - Base     : D12 (PA6)  -> TIM3_CH1
  *   - Shoulder : D11 (PA7)  -> TIM3_CH2
  *   - Elbow    : D10 (PB6)  -> TIM4_CH1
  *   - Claw     : D6  (PB10) -> TIM2_CH3
- *   - UART TX  : PA2        -> USART2_TX (ST-LINK VCP)
- *   - UART RX  : PA3        -> USART2_RX (ST-LINK VCP)
+ *   - UART     : PA2 / PA3  -> USART2 (115200 8N1)
  */
 
 #ifndef SERVO_H
@@ -31,89 +37,83 @@ typedef enum {
     SERVO_COUNT
 } servo_id_t;
 
-/* Per-servo PWM pulse width limits in microseconds (50 Hz, 1 us/tick) */
-#define SERVO_BASE_MIN_US          500U
-#define SERVO_BASE_MAX_US          2500U
+/* Proven calibration constants */
+#define SERVO_STOP_DEFAULT         94U
 
-#define SERVO_SHOULDER_MIN_US      500U
-#define SERVO_SHOULDER_MAX_US      2500U
+#define BASE_LEFT_VAL              70U
+#define BASE_RIGHT_VAL             110U
 
-#define SERVO_ELBOW_MIN_US         500U
-#define SERVO_ELBOW_MAX_US         2500U
+#define SHOULDER_UP_VAL            70U
+#define SHOULDER_DOWN_VAL          110U
 
-#define SERVO_CLAW_MIN_US          500U
-#define SERVO_CLAW_MAX_US          2500U
+#define ELBOW_FORWARD_VAL          70U
+#define ELBOW_BACKWARD_VAL         110U
 
-/* Tightened ("lessed") non-extreme safe mechanical angle limits:
- *   - Base     (D12 / PA6)  : 55..125 deg (gentle +/-35 deg circular left/right)
- *   - Shoulder (D11 / PA7)  : 60..120 deg (gentle +/-30 deg up/down)
- *   - Elbow    (D10 / PB6)  : 60..120 deg (gentle +/-30 deg up/down)
- *   - Claw     (D6  / PB10) : 60..110 deg (gentle grip, zero hard-stop stall) */
-#define SERVO_BASE_MIN_DEG         55.0f
-#define SERVO_BASE_MAX_DEG         125.0f
+#define CLAW_CLOSE_VAL             70U
+#define CLAW_OPEN_VAL              110U
 
-#define SERVO_SHOULDER_MIN_DEG     60.0f
-#define SERVO_SHOULDER_MAX_DEG     120.0f
+/* Safe clamp around neutral 94 so speed is NEVER extreme */
+#define SERVO_VAL_MIN_SAFE         60U
+#define SERVO_VAL_MAX_SAFE         125U
 
-#define SERVO_ELBOW_MIN_DEG        60.0f
-#define SERVO_ELBOW_MAX_DEG        120.0f
+/* Smoothness settings: 30 ramp steps x 10 ms = 300 ms accel + 300 ms decel */
+#define RAMP_STEPS_DEFAULT         30U
+#define RAMP_DELAY_MS              10U
 
-#define SERVO_CLAW_CLOSED_DEG      60.0f
-#define SERVO_CLAW_OPEN_DEG        110.0f
-#define SERVO_CLAW_MIN_DEG         SERVO_CLAW_CLOSED_DEG
-#define SERVO_CLAW_MAX_DEG         SERVO_CLAW_OPEN_DEG
-
-/* Home pose */
-#define SERVO_HOME_BASE_DEG        90.0f
-#define SERVO_HOME_SHOULDER_DEG    90.0f
-#define SERVO_HOME_ELBOW_DEG       90.0f
-#define SERVO_HOME_CLAW_DEG        105.0f
-
-/* Ultra-slow, silky-smooth motion parameters */
-#define SERVO_HOME_SPEED_DPS       6.0f   /* Ultra-slow 6 deg/s robotic glide */
-#define SERVO_UPDATE_PERIOD_MS     10U    /* 100 Hz micro-stepping (0.06 deg) */
-#define SERVO_EASE_WINDOW_DEG      8.0f   /* Soft deceleration zone near goal */
-#define SERVO_STARTUP_STAGGER_MS   500U   /* Enable 1 PWM channel per 500 ms  */
-#define SERVO_INTER_MOTOR_PAUSE_MS 450U   /* Calm pause between queued motors */
-
-/* 1 = Strictly move ONLY ONE motor at a time */
-#define SERVO_SINGLE_MOTOR_AT_A_TIME 1
-
-/* 0 = All 4 motors enabled */
-#define SERVO_CLAW_ONLY_MODE       0
+#define BASE_HOLD_TIME_MS          120U
+#define ARM_HOLD_TIME_MS           120U
+#define ELBOW_HOLD_TIME_MS         120U
+#define CLAW_HOLD_TIME_MS          120U
+#define INTER_MOTOR_GAP_MS         180U
 
 void servo_init(TIM_HandleTypeDef *htim2,
                 TIM_HandleTypeDef *htim3,
                 TIM_HandleTypeDef *htim4);
 
-void servo_set_angle(servo_id_t servo_id, float angle);
+/** @brief Convert 0..180 servo value to microseconds: 500 + (val * 1900) / 180. */
+uint16_t servo_value_to_pulse(uint8_t value);
 
-void servo_move_smooth(servo_id_t servo_id,
-                       float target_angle,
-                       float speed_deg_per_sec);
+/**
+ * @brief Non-blocking MoveSingle: smoothly ramps neutral(94) -> target over
+ *        30x10ms, holds for hold_ms, and smoothly ramps target -> neutral(94).
+ *        Strictly stops any other active motor first (1 motor at a time).
+ */
+void servo_move_pulse(servo_id_t id, uint8_t target_val, uint16_t hold_ms);
 
-void servo_move_exclusive(servo_id_t servo_id,
-                          float target_angle,
-                          float speed_deg_per_sec);
+/**
+ * @brief Queue a smooth MoveSingle pulse so multi-joint sequences run strictly
+ *        one motor after another without overlapping.
+ */
+void servo_queue_pulse(servo_id_t id, uint8_t target_val, uint16_t hold_ms);
 
-void servo_home(float speed_deg_per_sec);
+/**
+ * @brief Press-and-hold directional glide: smoothly ramps 94 -> target_val and
+ *        holds gentle speed until servo_release_hold() smoothly ramps -> 94.
+ */
+void servo_start_hold(servo_id_t id, uint8_t target_val);
+void servo_release_hold(void);
 
-/** @brief Freeze one specific motor immediately at its current angle. */
-void servo_stop_one(servo_id_t servo_id);
+/** @brief Adjust per-servo neutral STOP calibration value (default 94). */
+void servo_set_neutral(servo_id_t id, uint8_t stop_val);
+uint8_t servo_get_neutral(servo_id_t id);
 
-/** @brief Freeze all 4 motors immediately at their current angles. */
+/** @brief Immediately set one servo to its neutral SERVO_STOP (94). */
+void servo_stop_one(servo_id_t id);
+
+/** @brief Immediately set ALL 4 servos to their neutral SERVO_STOP (94). */
 void servo_stop_all(void);
 
-/** @brief De-energize (cut PWM pulses) on all 4 motors ("FREE" / "!" E-STOP). */
+/** @brief Optional total PWM cut (0 V on signal pins). */
 void servo_relax_all(void);
 
-/** @brief Triggered from UART RX ISR on '!' (cut PWM) or '@' (freeze in place). */
+/** @brief Flagged from UART RX ISR on '!' or '@' for instant <1 ms stop. */
 void servo_estop_from_isr(bool cut_pwm);
 
-float servo_get_angle(servo_id_t servo_id);
-void servo_update(void);
+uint8_t servo_get_current_val(servo_id_t id);
+int16_t servo_get_virtual_deg(servo_id_t id);
+void servo_reset_virtual_home(void);
 
-bool servo_is_moving(servo_id_t servo_id);
+void servo_update(void);
 bool servo_any_moving(void);
 
 void servo_demo_start(void);

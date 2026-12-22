@@ -3,7 +3,8 @@
   const state = {
     servos: [],
     modes: [],
-    pose: [90, 90, 90, 180],
+    pose: [90, 90, 90, 90],
+    neutrals: [94, 94, 94, 94],
     connected: false,
     transport: "sim",
     lastLogId: 0,
@@ -51,13 +52,15 @@
       const card = document.createElement("div");
       card.className = "servo-card";
       card.style.borderLeftColor = s.color;
-      const decLbl = idx === 0 ? "\u27F2 Left" : idx === 3 ? "\u25B6\u25C0 Close" : "\u25B2 Up";
-      const incLbl = idx === 0 ? "Right \u27F3" : idx === 3 ? "\u25C0\u25B6 Open" : "\u25BC Down";
+      const decLbl = idx === 0 ? "\u27F2 Left (L)" : idx === 1 ? "\u25B2 Up (U)" : idx === 2 ? "\u25B2 Fwd (F)" : "\u25B6\u25C0 Close (C)";
+      const incLbl = idx === 0 ? "Right (R) \u27F3" : idx === 1 ? "\u25BC Down (D)" : idx === 2 ? "\u25BC Back (B)" : "\u25C0\u25B6 Open (O)";
+      const decDir = idx === 0 ? "base_left" : idx === 1 ? "shoulder_up" : idx === 2 ? "elbow_forward" : "claw_close";
+      const incDir = idx === 0 ? "base_right" : idx === 1 ? "shoulder_down" : idx === 2 ? "elbow_backward" : "claw_open";
       card.innerHTML = `
         <div class="servo-top">
           <div>
             <span class="servo-title" style="color:${s.color}">${s.name}</span>
-            <span class="servo-pin">${s.pin} &bull; [${s.min}&deg;..${s.max}&deg;]</span>
+            <span class="servo-pin">${s.pin} &bull; STOP: <b id="sNeut${idx}">${state.neutrals[idx]}</b></span>
           </div>
           <span class="servo-readout" id="sRead${idx}">${s.home}&deg;</span>
         </div>
@@ -67,9 +70,9 @@
         </div>
         <div class="servo-btns">
           <button type="button" class="btn" id="sDec${idx}">${decLbl}</button>
-          <button type="button" class="btn" id="sHome${idx}">Home (${s.home}&deg;)</button>
+          <button type="button" class="btn" id="sHome${idx}">Reset (${s.home}&deg;)</button>
           <button type="button" class="btn" id="sInc${idx}">${incLbl}</button>
-          <button type="button" class="btn danger" id="sStop${idx}">&#9632; Stop</button>
+          <button type="button" class="btn danger" id="sStop${idx}">&#9632; Stop (94)</button>
         </div>
       `;
       wrap.appendChild(card);
@@ -89,20 +92,38 @@
         clearTimeout(timer);
         const fire = () =>
           api("/api/servo", {
-            json: { servo: idx, angle: clamped, speed: Number($("manualSpeed").value) },
+            json: { servo: idx, angle: clamped },
           });
         if (immediate) fire();
-        else timer = setTimeout(fire, 30);
+        else timer = setTimeout(fire, 120);
+      };
+
+      const sendPulseDir = async (dirName) => {
+        state.lastManualAt[idx] = Date.now();
+        const res = await api("/api/direction", {
+          json: {
+            dir: dirName,
+            mode: "step",
+            hold_ms: Number($("manualHold").value) || 120,
+            power: Number($("manualPower").value) || 100,
+          },
+        });
+        if (res && Array.isArray(res.pose)) {
+          state.pose = res.pose;
+          range.value = Math.round(state.pose[idx]);
+          num.value = Math.round(state.pose[idx]);
+          $(`sRead${idx}`).textContent = `${Math.round(state.pose[idx])}\u00B0`;
+          drawArm();
+        }
       };
 
       range.addEventListener("pointerdown", () => { state.draggingSlider = idx; });
       window.addEventListener("pointerup", () => { state.draggingSlider = -1; });
-      range.addEventListener("input", (e) => sendAngle(e.target.value, false));
       range.addEventListener("change", (e) => sendAngle(e.target.value, true));
       num.addEventListener("change", (e) => sendAngle(e.target.value, true));
 
-      card.querySelector(`#sDec${idx}`).addEventListener("click", () => sendAngle((state.pose[idx] ?? s.home) - 6, true));
-      card.querySelector(`#sInc${idx}`).addEventListener("click", () => sendAngle((state.pose[idx] ?? s.home) + 6, true));
+      card.querySelector(`#sDec${idx}`).addEventListener("click", () => sendPulseDir(decDir));
+      card.querySelector(`#sInc${idx}`).addEventListener("click", () => sendPulseDir(incDir));
       card.querySelector(`#sHome${idx}`).addEventListener("click", () => sendAngle(s.home, true));
       card.querySelector(`#sStop${idx}`).addEventListener("click", () => {
         clearTimeout(timer);
@@ -390,9 +411,9 @@
 
       const dg = state.canvasDrag;
       const now = Date.now();
-      if (forceSend || (dg && target !== dg.lastSent && now - dg.lastSentAt >= 120)) {
+      if (forceSend || (dg && target !== dg.lastSent && now - dg.lastSentAt >= 320)) {
         if (dg) { dg.lastSent = target; dg.lastSentAt = now; }
-        api("/api/servo", { json: { servo: idx, angle: target, speed: Number($("manualSpeed").value) } });
+        api("/api/servo", { json: { servo: idx, angle: target } });
       }
     };
 
@@ -546,6 +567,15 @@
             card.style.boxShadow = isAct ? `0 0 12px ${sv.color}44` : "none";
           }
         });
+        if (Array.isArray(s.player.neutrals)) {
+          state.neutrals = s.player.neutrals;
+          const tv = $("mainTrimVal");
+          if (tv) tv.textContent = state.neutrals[0];
+          state.neutrals.forEach((nv, i) => {
+            const el = $(`sNeut${i}`);
+            if (el) el.textContent = nv;
+          });
+        }
         drawRawScope();
         drawMotionScope();
       }
@@ -563,8 +593,12 @@
     state.servos = cfg.servos;
     state.modes = cfg.modes;
     state.pose = [...cfg.home];
-    $("manualSpeed").value = cfg.manual_speed;
-    $("manualSpeedVal").textContent = `${cfg.manual_speed} \u00B0/s`;
+    if (Array.isArray(cfg.neutrals)) state.neutrals = [...cfg.neutrals];
+    $("manualPower").value = cfg.pulse_power || 100;
+    $("manualPowerVal").textContent = `${$("manualPower").value}%`;
+    $("manualHold").value = cfg.hold_ms || 120;
+    $("manualHoldVal").textContent = `${$("manualHold").value} ms`;
+    $("mainTrimVal").textContent = state.neutrals[0];
 
     buildServoCards();
     drawArm();
@@ -590,11 +624,30 @@
       btn.addEventListener("click", () => api("/api/action", { json: { action: btn.dataset.action } }));
     });
 
-    $("manualSpeed").addEventListener("input", (e) => {
-      const sp = Number(e.target.value);
-      $("manualSpeedVal").textContent = `${sp} \u00B0/s`;
-      api("/api/player", { json: { cmd: "config", stream_speed: sp } });
+    $("manualPower").addEventListener("input", (e) => {
+      const pp = Number(e.target.value);
+      $("manualPowerVal").textContent = `${pp}%`;
+      api("/api/player", { json: { cmd: "config", pulse_power: pp } });
     });
+    $("manualHold").addEventListener("input", (e) => {
+      const hm = Number(e.target.value);
+      $("manualHoldVal").textContent = `${hm} ms`;
+      api("/api/player", { json: { cmd: "config", hold_ms: hm } });
+    });
+    const nudgeTrim = async (delta) => {
+      const next = Math.max(75, Math.min(115, state.neutrals[0] + delta));
+      const res = await api("/api/neutral", { json: { stop_val: next } });
+      if (res && Array.isArray(res.neutrals)) {
+        state.neutrals = res.neutrals;
+        $("mainTrimVal").textContent = state.neutrals[0];
+        state.neutrals.forEach((nv, i) => {
+          const el = $(`sNeut${i}`);
+          if (el) el.textContent = nv;
+        });
+      }
+    };
+    $("mainTrimDec").addEventListener("click", () => nudgeTrim(-1));
+    $("mainTrimInc").addEventListener("click", () => nudgeTrim(+1));
 
     // Dropzone & automatic file upload
     const dz = $("dropZone");
