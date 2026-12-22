@@ -70,13 +70,17 @@ def generate_samples(samples_dir: str):
 def run_verification(samples_dir: str):
     client = dash_app.app.test_client()
     assert client.get("/").status_code == 200
+    assert client.get("/control").status_code == 200
     cfg = client.get("/api/config").get_json()
     assert len(cfg["servos"]) == 4
-    # Verify non-extreme safe limits and D12/D11/D10/D6 mapping
-    assert cfg["servos"][0]["min"] == 30 and cfg["servos"][0]["max"] == 150 and "D12" in cfg["servos"][0]["pin"]
-    assert cfg["servos"][1]["min"] == 35 and cfg["servos"][1]["max"] == 145 and "D11" in cfg["servos"][1]["pin"]
-    assert cfg["servos"][2]["min"] == 35 and cfg["servos"][2]["max"] == 145 and "D10" in cfg["servos"][2]["pin"]
-    assert cfg["servos"][3]["min"] == 45 and cfg["servos"][3]["max"] == 125 and "D6" in cfg["servos"][3]["pin"]
+    # Verify tightened non-extreme safe limits and D12/D11/D10/D6 mapping
+    assert cfg["servos"][0]["min"] == 55 and cfg["servos"][0]["max"] == 125 and "D12" in cfg["servos"][0]["pin"]
+    assert cfg["servos"][1]["min"] == 60 and cfg["servos"][1]["max"] == 120 and "D11" in cfg["servos"][1]["pin"]
+    assert cfg["servos"][2]["min"] == 60 and cfg["servos"][2]["max"] == 120 and "D10" in cfg["servos"][2]["pin"]
+    assert cfg["servos"][3]["min"] == 60 and cfg["servos"][3]["max"] == 110 and "D6" in cfg["servos"][3]["pin"]
+    # Verify directional route
+    rdir = client.post("/api/direction", json={"dir": "base_left", "mode": "step", "step": 6, "speed": 14}).get_json()
+    assert rdir["ok"] and rdir["target"] == 84
 
     for fn in ["brain_eeg_8ch.csv", "openbci_motor_imagery.txt", "arm_silhouette.png", "neural_choreography.txt"]:
         with open(os.path.join(samples_dir, fn), "rb") as fh:
@@ -135,8 +139,9 @@ def run_verification(samples_dir: str):
     threading.Thread(target=mock_esp32, daemon=True).start()
     rc = client.post("/api/connect", json={"port": f"tcp://127.0.0.1:{tcp_port}"}).get_json()
     assert rc["ok"] and rc["link"]["transport"] == "wifi", f"ESP32 TCP connect failed: {rc}"
-    client.post("/api/servo", json={"servo": 0, "angle": 120, "speed": 150})
+    client.post("/api/servo", json={"servo": 0, "angle": 120, "speed": 25})
     client.post("/api/action", json={"action": "claw_close"})
+    client.post("/api/action", json={"action": "estop"})
     time.sleep(0.15)
     st = client.get("/api/status").get_json()
     client.post("/api/disconnect")

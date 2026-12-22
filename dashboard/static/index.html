@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NEURO-ARM // 4-DOF STM32 + ESP32 Beast Dashboard</title>
-  <link rel="stylesheet" href="/static/styles.css?v=4">
+  <link rel="stylesheet" href="/static/styles.css?v=6">
 </head>
 <body>
   <header class="topbar">
@@ -17,6 +17,7 @@
     </div>
 
     <div class="conn-bar">
+      <a href="/control" class="btn accent" style="text-decoration:none">&#127919; Directional &amp; Drag Control (/control)</a>
       <span id="connPill" class="pill sim">SIMULATION</span>
       <select id="portSelect" title="Select USB COM port, Bluetooth COM port, or ESP32 Wi-Fi"></select>
       <input id="customTarget" type="text" placeholder="or ESP32 IP (e.g. 192.168.4.1:9000)" title="Enter COMx or ESP32 IP:port">
@@ -51,9 +52,9 @@
       </div>
 
       <div class="speed-row">
-        <label for="manualSpeed">Manual Move Speed</label>
-        <input id="manualSpeed" type="range" min="15" max="360" value="90">
-        <span id="manualSpeedVal">90 &deg;/s</span>
+        <label for="manualSpeed">Motor Speed (Ultra-Slow &amp; Smooth)</label>
+        <input id="manualSpeed" type="range" min="6" max="45" value="14">
+        <span id="manualSpeedVal">14 &deg;/s</span>
       </div>
 
       <div id="servoCards" class="servo-cards"></div>
@@ -107,6 +108,14 @@
           <option value="1.5">1.5x</option>
           <option value="2">2.0x</option>
           <option value="4">4.0x</option>
+        </select>
+
+        <select id="onlyMotorSelect" title="Choose 1-by-1 sequential or lock playback to a single motor">
+          <option value="-1" selected>1-by-1 All Motors</option>
+          <option value="0">Base Only (D12)</option>
+          <option value="1">Shoulder Only (D11)</option>
+          <option value="2">Elbow Only (D10)</option>
+          <option value="3">Claw Only (D6)</option>
         </select>
 
         <label class="toggle-inline">
@@ -177,6 +186,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

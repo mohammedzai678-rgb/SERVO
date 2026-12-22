@@ -482,14 +482,16 @@
       }
     });
 
-    $("btnEStop").addEventListener("click", () => api("/api/action", { json: { action: "stop" } }));
+    $("btnEStop").addEventListener("click", () => api("/api/action", { json: { action: "estop" } }));
 
     document.querySelectorAll("[data-action]").forEach((btn) => {
       btn.addEventListener("click", () => api("/api/action", { json: { action: btn.dataset.action } }));
     });
 
     $("manualSpeed").addEventListener("input", (e) => {
-      $("manualSpeedVal").textContent = `${e.target.value} \u00B0/s`;
+      const sp = Number(e.target.value);
+      $("manualSpeedVal").textContent = `${sp} \u00B0/s`;
+      api("/api/player", { json: { cmd: "config", stream_speed: sp } });
     });
 
     // Dropzone & automatic file upload
@@ -538,6 +540,9 @@
     );
     $("chkSingleMotor").addEventListener("change", (e) =>
       api("/api/player", { json: { cmd: "config", single_motor: e.target.checked } })
+    );
+    $("onlyMotorSelect").addEventListener("change", (e) =>
+      api("/api/player", { json: { cmd: "config", only_motor: Number(e.target.value) } })
     );
     $("scrubber").addEventListener("pointerdown", () => { state.scrubbing = true; });
     window.addEventListener("pointerup", () => { state.scrubbing = false; });

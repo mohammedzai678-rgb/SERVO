@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NEURO-ARM // Directional &amp; Drag-to-Move Controller</title>
+  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <style>
+    .ctrl-grid {
+      display: grid;
+      grid-template-columns: minmax(420px, 1.15fr) 1fr;
+      gap: 16px;
+      padding: 16px 20px 26px;
+    }
+    @media (max-width: 1040px) { .ctrl-grid { grid-template-columns: 1fr; } }
+    #dragCanvas {
+      width: 100%;
+      display: block;
+      background: #070c18;
+      border: 1px solid #233a66;
+      border-radius: 12px;
+      cursor: grab;
+      touch-action: none;
+    }
+    #dragCanvas:active { cursor: grabbing; }
+    .hint-bar {
+      margin-top: 8px;
+      padding: 8px 12px;
+      background: #0b1326;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .hint-bar b { color: var(--cyan); }
+    .dpads {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    @media (max-width: 620px) { .dpads { grid-template-columns: 1fr; } }
+    .dpad-card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-top: 4px solid var(--cyan);
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .dpad-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 4px;
+    }
+    .dpad-sub {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+    .dir-btns {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 8px;
+      align-items: stretch;
+    }
+    .dir-btn {
+      padding: 14px 10px;
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+      border-radius: 10px;
+      user-select: none;
+      touch-action: none;
+    }
+    .dir-btn.active-hold {
+      outline: 2px solid #fff;
+      filter: brightness(1.25);
+    }
+    .center-btn {
+      padding: 14px 11px;
+      font-size: 12px;
+      font-family: Consolas, monospace;
+    }
+    .tuning-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      font-size: 12px;
+    }
+    .tuning-bar label { display: flex; align-items: center; gap: 7px; }
+    .big-stops {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .big-stops .btn { padding: 13px 10px; font-size: 14px; font-weight: 800; }
+    .nav-link {
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">1-BY-1</div>
+      <div>
+        <h1>DIRECTIONAL <span>ARM CONTROLLER</span></h1>
+        <p>Basement D12 (Left/Right) &bull; Shoulder D11 (Up/Down) &bull; Elbow D10 (Up/Down) &bull; Claw D6 &bull; Slow &amp; Safe</p>
+      </div>
+    </div>
+
+    <div class="conn-bar">
+      <a href="/" class="btn nav-link">&larr; Full Brain / CSV Dashboard</a>
+      <span id="connPill" class="pill sim">SIMULATION</span>
+      <select id="portSelect"></select>
+      <button id="btnConnect" class="btn accent">Connect</button>
+      <button id="btnEStop" class="btn danger">E-STOP (ESC)</button>
+    </div>
+  </header>
+
+  <main class="ctrl-grid">
+    <!-- LEFT: Interactive Drag-the-Arm Canvas -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2>DRAG ANY JOINT DIRECTLY IN A DIRECTION (1 MOTOR AT A TIME)</h2>
+        <div class="telemetry">
+          <span id="activeJointTag" class="pill serial" style="padding:3px 9px;font-size:10px">READY (1-MOTOR LOCK)</span>
+          <span>TX <b id="statTx">0</b></span>
+          <span>OK <b id="statOk">0</b></span>
+          <span>ERR <b id="statErr">0</b></span>
+        </div>
+      </div>
+
+      <canvas id="dragCanvas" width="600" height="330"></canvas>
+
+      <div class="hint-bar">
+        <b>Interactive Drag Control:</b> Grab the <b>Cyan Base Handle</b> and drag <b>Left &harr; Right</b> for circular basement rotation &bull;
+        Grab the <b>Pink Shoulder Joint</b> or <b>Gold Elbow Joint</b> and drag <b>Up &varr; Down</b> &bull;
+        Grab the <b>Green Claw Jaws</b> to Open/Close. Releasing freezes that motor smoothly in place!
+      </div>
+
+      <div class="big-stops">
+        <button id="btnHomeAll" class="btn">&#8962; Gentle Home (1-by-1)</button>
+        <button id="btnFreezeAll" class="btn danger" style="background:#8a3b08;border-color:#ff9d2e">&#9632; FREEZE / STOP (SPACE)</button>
+        <button id="btnKillAll" class="btn danger">&#9889; E-STOP CUT PWM (ESC)</button>
+      </div>
+    </section>
+
+    <!-- RIGHT: 4 Directional D-Pads (Strictly 1 Motor per Move) -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2>DIRECTIONAL JOINT PADS &amp; SLOW SPEED TUNING</h2>
+        <span class="mono" style="font-size:11px;color:var(--muted)">Keys: A/D Base &bull; W/S Shoulder &bull; I/K Elbow &bull; O/P Claw</span>
+      </div>
+
+      <div class="tuning-bar">
+        <label>Mode:
+          <select id="ctrlMode">
+            <option value="hold" selected>Hold to Glide / Release to Stop</option>
+            <option value="step">Tap Step (Fixed Degrees)</option>
+          </select>
+        </label>
+        <label>Speed:
+          <input id="ctrlSpeed" type="range" min="6" max="38" value="14">
+          <b id="ctrlSpeedVal" class="mono">14 &deg;/s</b>
+        </label>
+        <label>Tap Step:
+          <select id="ctrlStep">
+            <option value="4">4&deg; (Micro)</option>
+            <option value="6" selected>6&deg; (Gentle)</option>
+            <option value="10">10&deg; (Medium)</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="dpads">
+        <!-- 0: BASEMENT D12 -->
+        <div class="dpad-card" style="border-top-color:#00e5ff">
+          <div class="dpad-head">
+            <b style="color:#00e5ff;font-size:15px">1. BASEMENT (D12 / PA6)</b>
+            <span id="ang0" class="servo-readout">90&deg;</span>
+          </div>
+          <div class="dpad-sub">
+            <span>Circular Left &harr; Right [55&deg;..125&deg;]</span>
+            <label class="toggle-inline"><input type="checkbox" id="inv0"> Flip</label>
+          </div>
+          <div class="dir-btns">
+            <button class="btn dir-btn" data-dir="base_left" data-idx="0">&#10226; LEFT</button>
+            <button class="btn center-btn" data-home="0">90&deg;</button>
+            <button class="btn dir-btn" data-dir="base_right" data-idx="0">RIGHT &#10227;</button>
+          </div>
+        </div>
+
+        <!-- 1: SHOULDER D11 -->
+        <div class="dpad-card" style="border-top-color:#ff2bd6">
+          <div class="dpad-head">
+            <b style="color:#ff2bd6;font-size:15px">2. SHOULDER (D11 / PA7)</b>
+            <span id="ang1" class="servo-readout">90&deg;</span>
+          </div>
+          <div class="dpad-sub">
+            <span>Vertical Up &varr; Down [60&deg;..120&deg;]</span>
+            <label class="toggle-inline"><input type="checkbox" id="inv1"> Flip</label>
+          </div>
+          <div class="dir-btns">
+            <button class="btn dir-btn" data-dir="shoulder_up" data-idx="1">&#9650; UP</button>
+            <button class="btn center-btn" data-home="1">90&deg;</button>
+            <button class="btn dir-btn" data-dir="shoulder_down" data-idx="1">&#9660; DOWN</button>
+          </div>
+        </div>
+
+        <!-- 2: ELBOW D10 -->
+        <div class="dpad-card" style="border-top-color:#ffd400">
+          <div class="dpad-head">
+            <b style="color:#ffd400;font-size:15px">3. ELBOW (D10 / PB6)</b>
+            <span id="ang2" class="servo-readout">90&deg;</span>
+          </div>
+          <div class="dpad-sub">
+            <span>Forearm Up &varr; Down [60&deg;..120&deg;]</span>
+            <label class="toggle-inline"><input type="checkbox" id="inv2"> Flip</label>
+          </div>
+          <div class="dir-btns">
+            <button class="btn dir-btn" data-dir="elbow_up" data-idx="2">&#9650; UP</button>
+            <button class="btn center-btn" data-home="2">90&deg;</button>
+            <button class="btn dir-btn" data-dir="elbow_down" data-idx="2">&#9660; DOWN</button>
+          </div>
+        </div>
+
+        <!-- 3: CLAW D6 -->
+        <div class="dpad-card" style="border-top-color:#39ff88">
+          <div class="dpad-head">
+            <b style="color:#39ff88;font-size:15px">4. CLAW (D6 / PB10)</b>
+            <span id="ang3" class="servo-readout">105&deg;</span>
+          </div>
+          <div class="dpad-sub">
+            <span>Gripper Open &harr; Close [60&deg;..110&deg;]</span>
+            <label class="toggle-inline"><input type="checkbox" id="inv3"> Flip</label>
+          </div>
+          <div class="dir-btns">
+            <button class="btn dir-btn" data-dir="claw_open" data-idx="3">&#9664;&#9654; OPEN</button>
+            <button class="btn center-btn" data-home="3">105&deg;</button>
+            <button class="btn dir-btn" data-dir="claw_close" data-idx="3">&#9654;&#9664; CLOSE</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="console-box" style="margin-top:12px">
+        <div class="console-head"><span>LIVE DIRECTIONAL COMMAND LOG</span></div>
+        <div id="logView" class="log-view" style="height:95px"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/control.js?v=6"></script>
+</body>
+</html>

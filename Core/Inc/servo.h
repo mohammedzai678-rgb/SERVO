@@ -1,7 +1,7 @@
 /**
  * @file    servo.h
- * @brief   SG90 servo driver with strict 1-motor-at-a-time PWM isolation and
- *          auto-detach on settle/stop (prevents continuous spin & 5V sag).
+ * @brief   Ultra-smooth 100 Hz SG90 servo driver with soft ease-out and strict
+ *          one-motor-at-a-time execution for STM32F4xxRE on Nucleo 5V power.
  *
  * Pin / Timer mapping:
  *   - Base     : D12 (PA6)  -> TIM3_CH1
@@ -32,52 +32,55 @@ typedef enum {
 } servo_id_t;
 
 /* Per-servo PWM pulse width limits in microseconds (50 Hz, 1 us/tick) */
-#define SERVO_BASE_MIN_US       500U
-#define SERVO_BASE_MAX_US       2500U
+#define SERVO_BASE_MIN_US          500U
+#define SERVO_BASE_MAX_US          2500U
 
-#define SERVO_SHOULDER_MIN_US   500U
-#define SERVO_SHOULDER_MAX_US   2500U
+#define SERVO_SHOULDER_MIN_US      500U
+#define SERVO_SHOULDER_MAX_US      2500U
 
-#define SERVO_ELBOW_MIN_US      500U
-#define SERVO_ELBOW_MAX_US      2500U
+#define SERVO_ELBOW_MIN_US         500U
+#define SERVO_ELBOW_MAX_US         2500U
 
-#define SERVO_CLAW_MIN_US       500U
-#define SERVO_CLAW_MAX_US       2500U
+#define SERVO_CLAW_MIN_US          500U
+#define SERVO_CLAW_MAX_US          2500U
 
-/* Conservative, non-extreme mechanical angle limits (safe for STM32 5V pin) */
-#define SERVO_BASE_MIN_DEG      30.0f
-#define SERVO_BASE_MAX_DEG      150.0f
+/* Tightened ("lessed") non-extreme safe mechanical angle limits:
+ *   - Base     (D12 / PA6)  : 55..125 deg (gentle +/-35 deg circular left/right)
+ *   - Shoulder (D11 / PA7)  : 60..120 deg (gentle +/-30 deg up/down)
+ *   - Elbow    (D10 / PB6)  : 60..120 deg (gentle +/-30 deg up/down)
+ *   - Claw     (D6  / PB10) : 60..110 deg (gentle grip, zero hard-stop stall) */
+#define SERVO_BASE_MIN_DEG         55.0f
+#define SERVO_BASE_MAX_DEG         125.0f
 
-#define SERVO_SHOULDER_MIN_DEG  35.0f
-#define SERVO_SHOULDER_MAX_DEG  145.0f
+#define SERVO_SHOULDER_MIN_DEG     60.0f
+#define SERVO_SHOULDER_MAX_DEG     120.0f
 
-#define SERVO_ELBOW_MIN_DEG     35.0f
-#define SERVO_ELBOW_MAX_DEG     145.0f
+#define SERVO_ELBOW_MIN_DEG        60.0f
+#define SERVO_ELBOW_MAX_DEG        120.0f
 
-#define SERVO_CLAW_CLOSED_DEG   45.0f
-#define SERVO_CLAW_OPEN_DEG     125.0f
-#define SERVO_CLAW_MIN_DEG      SERVO_CLAW_CLOSED_DEG
-#define SERVO_CLAW_MAX_DEG      SERVO_CLAW_OPEN_DEG
+#define SERVO_CLAW_CLOSED_DEG      60.0f
+#define SERVO_CLAW_OPEN_DEG        110.0f
+#define SERVO_CLAW_MIN_DEG         SERVO_CLAW_CLOSED_DEG
+#define SERVO_CLAW_MAX_DEG         SERVO_CLAW_OPEN_DEG
 
-/* Home pose and scheduler configuration */
-#define SERVO_HOME_BASE_DEG     90.0f
-#define SERVO_HOME_SHOULDER_DEG 90.0f
-#define SERVO_HOME_ELBOW_DEG    90.0f
-#define SERVO_HOME_CLAW_DEG     SERVO_CLAW_OPEN_DEG
+/* Home pose */
+#define SERVO_HOME_BASE_DEG        90.0f
+#define SERVO_HOME_SHOULDER_DEG    90.0f
+#define SERVO_HOME_ELBOW_DEG       90.0f
+#define SERVO_HOME_CLAW_DEG        105.0f
 
-#define SERVO_HOME_SPEED_DPS    45.0f
-#define SERVO_UPDATE_PERIOD_MS  20U
+/* Slow, silky-smooth motion parameters */
+#define SERVO_HOME_SPEED_DPS       14.0f  /* Ultra-gentle 14 deg/s glide      */
+#define SERVO_UPDATE_PERIOD_MS     10U    /* 100 Hz micro-stepping (0.14 deg) */
+#define SERVO_EASE_WINDOW_DEG      7.0f   /* Soft deceleration zone near goal */
+#define SERVO_STARTUP_STAGGER_MS   500U   /* Enable 1 PWM channel per 500 ms  */
+#define SERVO_INTER_MOTOR_PAUSE_MS 380U   /* Calm pause between queued motors */
 
-/* Hold PWM for 250 ms after reaching target angle so positional servos finish
- * settling, then automatically cut PWM (0 mA idle draw, and stops any 360 deg
- * continuous-rotation servo from spinning endlessly). */
-#define SERVO_SETTLE_HOLD_MS    250U
-
-/* 1 = Strictly energize & move ONLY ONE motor at a time */
+/* 1 = Strictly move ONLY ONE motor at a time */
 #define SERVO_SINGLE_MOTOR_AT_A_TIME 1
 
-/* 0 = All 4 motors available; 1 = Claw-only debug mode */
-#define SERVO_CLAW_ONLY_MODE    0
+/* 0 = All 4 motors enabled */
+#define SERVO_CLAW_ONLY_MODE       0
 
 void servo_init(TIM_HandleTypeDef *htim2,
                 TIM_HandleTypeDef *htim3,
@@ -95,11 +98,17 @@ void servo_move_exclusive(servo_id_t servo_id,
 
 void servo_home(float speed_deg_per_sec);
 
-/** @brief Immediately cut PWM on one specific motor and cancel its motion. */
+/** @brief Freeze one specific motor immediately at its current angle. */
 void servo_stop_one(servo_id_t servo_id);
 
-/** @brief Immediately cut PWM on ALL 4 motors and cancel all motion. */
+/** @brief Freeze all 4 motors immediately at their current angles. */
 void servo_stop_all(void);
+
+/** @brief De-energize (cut PWM pulses) on all 4 motors ("FREE" / "!" E-STOP). */
+void servo_relax_all(void);
+
+/** @brief Triggered from UART RX ISR on '!' (cut PWM) or '@' (freeze in place). */
+void servo_estop_from_isr(bool cut_pwm);
 
 float servo_get_angle(servo_id_t servo_id);
 void servo_update(void);

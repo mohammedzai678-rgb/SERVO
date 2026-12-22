@@ -147,11 +147,29 @@ static void cmd_query(UART_HandleTypeDef *huart)
     reply_ok(huart);
 }
 
+static void flush_port_rx(uart_port_t *port)
+{
+    if (port == NULL) {
+        return;
+    }
+    port->tail     = port->head;
+    port->line_len = 0U;
+    port->overflow = false;
+}
+
 static void execute_line(UART_HandleTypeDef *huart, const char *line)
 {
+    if (str_ieq(line, "!") || str_ieq(line, "ESTOP") || str_ieq(line, "FREE")) {
+        servo_demo_stop();
+        servo_relax_all();
+        flush_port_rx(find_port(huart));
+        reply_ok(huart);
+        return;
+    }
     if (str_ieq(line, "STOP") || str_ieq(line, "X")) {
         servo_demo_stop();
         servo_stop_all();
+        flush_port_rx(find_port(huart));
         reply_ok(huart);
         return;
     }
@@ -295,6 +313,20 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
     uart_port_t *port = find_port(huart);
     if (port == NULL) {
+        return;
+    }
+
+    /* Instant hardware ISR stop:
+     *   '!' = cut PWM immediately (E-STOP)
+     *   '@' = freeze all joints in place immediately (STOP / Pause) */
+    if (port->rx_byte == (uint8_t)'!' || port->rx_byte == (uint8_t)'@') {
+        bool cut_pwm   = (port->rx_byte == (uint8_t)'!');
+        port->head     = 0U;
+        port->tail     = 0U;
+        port->line_len = 0U;
+        port->overflow = false;
+        servo_estop_from_isr(cut_pwm);
+        HAL_UART_Receive_IT(huart, &port->rx_byte, 1U);
         return;
     }
 

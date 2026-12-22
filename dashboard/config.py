@@ -1,31 +1,31 @@
 """Shared configuration for the robotic-arm dashboard.
 
-Keep SERVOS limits & pins in sync with Core/Inc/servo.h (the STM32 firmware
-also clamps every command to these non-extreme safe limits and enforces
-strict single-motor-at-a-time motion for direct Nucleo 5V operation).
+Tightened ("lessed") safe angles and ultra-slow default speeds (14 deg/s)
+with strict one-motor-at-a-time execution for direct STM32 5V USB power.
+Keep SERVOS limits in sync with Core/Inc/servo.h.
 """
 
 BAUDRATE = 115200
 
-# Order matters: index 0..3 == Base, Shoulder, Elbow, Claw.
+# Order matters: index 0..3 == Base (Basement), Shoulder, Elbow, Claw.
 SERVOS = [
-    {"key": "base",     "name": "Base",     "cmd": "B", "pin": "D12 / PA6 (TIM3_CH1)", "min": 30, "max": 150, "home": 90,  "color": "#00e5ff"},
-    {"key": "shoulder", "name": "Shoulder", "cmd": "S", "pin": "D11 / PA7 (TIM3_CH2)", "min": 35, "max": 145, "home": 90,  "color": "#ff2bd6"},
-    {"key": "elbow",    "name": "Elbow",    "cmd": "E", "pin": "D10 / PB6 (TIM4_CH1)", "min": 35, "max": 145, "home": 90,  "color": "#ffd400"},
-    {"key": "claw",     "name": "Claw",     "cmd": "G", "pin": "D6 / PB10 (TIM2_CH3)", "min": 45, "max": 125, "home": 125, "color": "#39ff88"},
+    {"key": "base",     "name": "Basement", "motion": "Left / Right Circular", "cmd": "B", "pin": "D12 / PA6 (TIM3_CH1)", "min": 55, "max": 125, "home": 90,  "color": "#00e5ff"},
+    {"key": "shoulder", "name": "Shoulder", "motion": "Up / Down Lift",        "cmd": "S", "pin": "D11 / PA7 (TIM3_CH2)", "min": 60, "max": 120, "home": 90,  "color": "#ff2bd6"},
+    {"key": "elbow",    "name": "Elbow",    "motion": "Up / Down Forearm",     "cmd": "E", "pin": "D10 / PB6 (TIM4_CH1)", "min": 60, "max": 120, "home": 90,  "color": "#ffd400"},
+    {"key": "claw",     "name": "Claw",     "motion": "Open / Close Gripper",  "cmd": "G", "pin": "D6 / PB10 (TIM2_CH3)", "min": 60, "max": 110, "home": 105, "color": "#39ff88"},
 ]
 
-CLAW_OPEN = 125
-CLAW_CLOSED = 45
+CLAW_OPEN = 110
+CLAW_CLOSED = 60
 
 HOME_POSE = [s["home"] for s in SERVOS]
 
-# Playback / streaming (tuned for smooth, low-current Nucleo 5V direct power)
+# Playback / streaming (ultra-slow, smooth, wait-until-finished 1-motor turns)
 SINGLE_MOTOR_DEFAULT = True
-SINGLE_MOTOR_SLOT_S = 0.65    # seconds each motor gets per turn during file playback
+INTER_MOTOR_DWELL_S = 0.55    # calm pause after active motor finishes before next motor starts
 PLAYER_TICK_S = 0.02          # player thread period (50 Hz)
-STREAM_PERIOD_S = 0.06        # max command rate to board (~16 Hz, gentle on 5V)
-DEFAULT_STREAM_SPEED = 110    # deg/s sent with "V" before playback
-DEFAULT_MANUAL_SPEED = 60     # deg/s for manual slider moves
+STREAM_PERIOD_S = 0.08        # gentle serial command pacing
+DEFAULT_STREAM_SPEED = 15     # slow, smooth deg/s during file playback
+DEFAULT_MANUAL_SPEED = 14     # slow, smooth deg/s for manual & directional moves
 
 MAX_UPLOAD_MB = 300
