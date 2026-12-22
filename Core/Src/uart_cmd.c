@@ -100,7 +100,8 @@ static void cmd_single(UART_HandleTypeDef *huart, servo_id_t id, const char *arg
         return;
     }
     servo_demo_stop();
-    servo_move_smooth(id, (float)angle, s_speed_dps);
+    /* Exclusive move ensures ONLY this motor moves immediately (no overlap). */
+    servo_move_exclusive(id, (float)angle, s_speed_dps);
     reply_ok(huart);
 }
 
@@ -168,11 +169,11 @@ static void execute_line(UART_HandleTypeDef *huart, const char *line)
     case 'C':
         if (strcmp(arg, "0") == 0) {
             servo_demo_stop();
-            servo_move_smooth(SERVO_CLAW, SERVO_CLAW_CLOSED_DEG, s_speed_dps);
+            servo_move_exclusive(SERVO_CLAW, SERVO_CLAW_CLOSED_DEG, s_speed_dps);
             reply_ok(huart);
         } else if (strcmp(arg, "1") == 0) {
             servo_demo_stop();
-            servo_move_smooth(SERVO_CLAW, SERVO_CLAW_OPEN_DEG, s_speed_dps);
+            servo_move_exclusive(SERVO_CLAW, SERVO_CLAW_OPEN_DEG, s_speed_dps);
             reply_ok(huart);
         } else {
             reply_err(huart);

@@ -202,12 +202,10 @@ def api_servo():
     if not (0 <= idx < 4):
         return jsonify({"ok": False, "error": "Invalid servo index"}), 400
     angle = _clamp_angle(idx, body.get("angle", SERVOS[idx]["home"]))
-    pose = list(player.pose)
-    pose[idx] = angle
-    player.set_manual_pose(pose)
+    player.set_manual_motor(idx, angle)
     cmd_char = SERVOS[idx]["cmd"]
     link.send(f"{cmd_char}{angle}")
-    return jsonify({"ok": True, "pose": pose})
+    return jsonify({"ok": True, "pose": player.pose, "active_motor": idx})
 
 
 @app.post("/api/action")
@@ -375,6 +373,8 @@ def api_player():
         player.speed = max(0.1, min(8.0, float(body["speed"])))
     if "loop" in body:
         player.loop = bool(body["loop"])
+    if "single_motor" in body:
+        player.single_motor = bool(body["single_motor"])
     if "stream_speed" in body:
         player.stream_speed = max(15, min(720, int(body["stream_speed"])))
         if link.connected and player.state == "playing":

@@ -26,10 +26,11 @@ Your browser opens automatically at **`http://127.0.0.1:5000`**.
 - Drag the **Base**, **Shoulder**, **Elbow**, and **Claw** sliders (or enter exact degrees) to move each joint smoothly in real time.
 - Adjust **Manual Move Speed** (`15–360 °/s`) to control glide velocity.
 - Use one-click action buttons:
-  - **Home Pose** (`B=90°, S=90°, E=90°, Claw=180°`)
-  - **Claw Open** / **Claw Close**
-  - **Pick & Place Demo** (runs the onboard STM32 state machine; also triggered by the blue `B1` button on the Nucleo)
-  - **E-STOP** (instantly freezes all 4 servos where they are)
+  - **Home Pose** (`B=90°, S=90°, E=90°, Claw=125°` — moves one motor at a time!)
+  - **Claw Open** (`125°`) / **Claw Close** (`45°`) — non-extreme safe travel
+  - **Pick & Place Demo** (runs the onboard sequential 1-motor-per-step state machine; also triggered by the blue `B1` button on the Nucleo)
+  - **1-Motor 5V Safe** toggle (ON by default so file/brain-signal playback time-slices cleanly across Base → Shoulder → Elbow → Claw one motor at a time for direct STM32 `5V` USB power)
+  - **E-STOP** (instantly freezes all servos where they are)
 
 ---
 
@@ -66,14 +67,14 @@ Every command ends with `\n` (or `\r\n`) and replies `OK\r\n` or `ERR\r\n`:
 
 | Command | Example | Description |
 | :--- | :--- | :--- |
-| `B<0-180>` | `B90` | Move **Base** smoothly to angle |
-| `S<0-180>` | `S120` | Move **Shoulder** smoothly (clamped to `15°–165°`) |
-| `E<0-180>` | `E60` | Move **Elbow** smoothly (clamped to `15°–165°`) |
-| `G<0-180>` | `G45` | Move **Claw** (gripper) to exact angle |
-| `C0` / `C1` | `C0` | Close claw (`0°`) / Open claw (`180°`) |
-| `A<b>,<s>,<e>,<c>` | `A90,110,80,180` | Move **all 4 servos simultaneously** (used by 25 Hz streaming engine) |
-| `V<1-720>` | `V240` | Set angular speed in `deg/s` for subsequent moves |
-| `H` | `H` | Glide all 4 servos to Home pose (`30 deg/s`) |
-| `D1` / `D0` | `D1` | Start / stop non-blocking Pick-and-Place demo |
-| `STOP` or `X` | `STOP` | Stop demo and freeze all 4 servos in place |
+| `B<30-150>` | `B90` | Move **Base** (`D12`/`PA6`) exclusively (clamped to `30°–150°`) |
+| `S<35-145>` | `S115` | Move **Shoulder** (`D11`/`PA7`) exclusively (clamped to `35°–145°`) |
+| `E<35-145>` | `E70` | Move **Elbow** (`D10`/`PB6`) exclusively (clamped to `35°–145°`) |
+| `G<45-125>` | `G85` | Move **Claw** (`D6`/`PB10`) exclusively (clamped to `45°–125°`) |
+| `C0` / `C1` | `C0` | Close claw (`45°`) / Open claw (`125°`) |
+| `A<b>,<s>,<e>,<c>` | `A90,110,80,125` | Queue all 4 targets (stepped one motor after another in 1-motor 5V mode) |
+| `V<1-720>` | `V110` | Set angular speed in `deg/s` for subsequent moves |
+| `H` | `H` | Sequentially glide all motors to Home pose (`35 deg/s`) |
+| `D1` / `D0` | `D1` | Start / stop sequential 1-motor-at-a-time Pick-and-Place demo |
+| `STOP` or `X` | `STOP` | Stop demo and freeze all servos in place |
 | `?` | `?` | Query live angles → replies `P<b>,<s>,<e>,<c>\r\nOK\r\n` |

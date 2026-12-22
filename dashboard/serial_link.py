@@ -16,7 +16,7 @@ import time
 import serial
 import serial.tools.list_ports
 
-from config import BAUDRATE, STREAM_PERIOD_S
+from config import BAUDRATE, SERVOS, STREAM_PERIOD_S
 
 DEFAULT_ESP32_TARGET = "tcp://192.168.4.1:9000"
 
@@ -86,6 +86,8 @@ class ArmLink:
         self.last_reply = ""
         self._pose_latest: list[int] | None = None
         self._pose_sent: list[int] | None = None
+        self._single_latest: tuple[int, int] | None = None
+        self._single_sent: tuple[int, int] | None = None
         self._last_stream = 0.0
         threading.Thread(target=self._reader, daemon=True).start()
         threading.Thread(target=self._watchdog, daemon=True).start()
@@ -173,6 +175,7 @@ class ArmLink:
         self.transport = "serial"
         self.pending = 0
         self._pose_sent = None
+        self._single_sent = None
         self._log(f"Connected to {target} @ {BAUDRATE}", "ok")
         self.send("?")
         return True
@@ -222,19 +225,38 @@ class ArmLink:
             return False
 
     def queue_pose(self, angles):
-        """Remember the newest pose; pump() sends it when the link is ready."""
+        """Remember the newest 4-axis pose; pump() sends it when ready."""
+        self._single_latest = None
         self._pose_latest = [int(round(a)) for a in angles]
 
+    def queue_single_motor(self, servo_idx: int, angle: float):
+        """Remember a single-motor target (1-motor-at-a-time 5V safe mode)."""
+        self._pose_latest = None
+        self._single_latest = (int(servo_idx), int(round(angle)))
+
     def pump(self):
-        if self._io is None or self._pose_latest is None:
+        if self._io is None:
             return
         now = time.time()
-        if self._pose_latest == self._pose_sent or (now - self._last_stream) < STREAM_PERIOD_S:
+        if (now - self._last_stream) < STREAM_PERIOD_S:
             return
         if self.pending > 1 and (now - self.last_send) < 0.3:
             return
         if self.pending > 1:
             self.pending = 0
+
+        if self._single_latest is not None:
+            if self._single_latest == self._single_sent:
+                return
+            idx, ang = self._single_latest
+            cmd_char = SERVOS[idx]["cmd"]
+            if self.send(f"{cmd_char}{ang}", quiet=True):
+                self._single_sent = self._single_latest
+                self._last_stream = now
+            return
+
+        if self._pose_latest is None or self._pose_latest == self._pose_sent:
+            return
         b, s, e, c = self._pose_latest
         if self.send(f"A{b},{s},{e},{c}", quiet=True):
             self._pose_sent = list(self._pose_latest)

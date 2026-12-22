@@ -81,10 +81,10 @@ button.stop{background:#5a1220;border-color:#ff3b5c}
 <h2>ESP32 Wireless Servo Bridge</h2>
 <p>TCP stream port: <b>9000</b> &bull; Reply: <span id="reply">ready</span></p>
 <div class="card">
-  <div class="row"><label>Base</label><input type="range" min="0" max="180" value="90" oninput="s('B'+this.value)"></div>
-  <div class="row"><label>Shoulder</label><input type="range" min="15" max="165" value="90" oninput="s('S'+this.value)"></div>
-  <div class="row"><label>Elbow</label><input type="range" min="15" max="165" value="90" oninput="s('E'+this.value)"></div>
-  <div class="row"><label>Claw</label><input type="range" min="0" max="180" value="180" oninput="s('G'+this.value)"></div>
+  <div class="row"><label>Base</label><input type="range" min="30" max="150" value="90" oninput="s('B'+this.value)"></div>
+  <div class="row"><label>Shoulder</label><input type="range" min="35" max="145" value="90" oninput="s('S'+this.value)"></div>
+  <div class="row"><label>Elbow</label><input type="range" min="35" max="145" value="90" oninput="s('E'+this.value)"></div>
+  <div class="row"><label>Claw</label><input type="range" min="45" max="125" value="125" oninput="s('G'+this.value)"></div>
 </div>
 <div class="card row" style="flex-wrap:wrap">
   <button onclick="s('H')">Home</button>

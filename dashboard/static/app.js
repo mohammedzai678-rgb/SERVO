@@ -411,6 +411,19 @@
           $("scrubber").value = s.player.t;
         }
         $("timeLabel").textContent = `${(s.player.t || 0).toFixed(1)}s / ${dur.toFixed(1)}s`;
+        const amb = $("activeMotorBadge");
+        if (amb) {
+          amb.textContent = s.player.single_motor
+            ? `1-MOTOR: ${(s.player.active_motor_name || "SAFE").toUpperCase()}`
+            : "4-MOTOR MULTI";
+        }
+        state.servos.forEach((sv, idx) => {
+          const card = $(`sRange${idx}`)?.closest(".servo-card");
+          if (card) {
+            const isAct = s.player.single_motor && idx === s.player.active_motor;
+            card.style.boxShadow = isAct ? `0 0 12px ${sv.color}44` : "none";
+          }
+        });
         drawRawScope();
         drawMotionScope();
       }
@@ -498,6 +511,9 @@
     );
     $("chkLoop").addEventListener("change", (e) =>
       api("/api/player", { json: { cmd: "config", loop: e.target.checked } })
+    );
+    $("chkSingleMotor").addEventListener("change", (e) =>
+      api("/api/player", { json: { cmd: "config", single_motor: e.target.checked } })
     );
     $("scrubber").addEventListener("pointerdown", () => { state.scrubbing = true; });
     window.addEventListener("pointerup", () => { state.scrubbing = false; });

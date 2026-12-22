@@ -32,6 +32,7 @@
       <div class="panel-head">
         <h2>LIVE KINEMATIC ARM &amp; MOTOR DECK</h2>
         <div class="telemetry">
+          <span id="activeMotorBadge" class="pill serial" style="padding:3px 8px;font-size:10px">1-MOTOR 5V SAFE</span>
           <span>TX <b id="statTx">0</b></span>
           <span>OK <b id="statOk">0</b></span>
           <span>ERR <b id="statErr">0</b></span>
@@ -110,6 +111,10 @@
         <label class="toggle-inline">
           <input id="chkLoop" type="checkbox" checked>
           <span>Loop</span>
+        </label>
+        <label class="toggle-inline" title="Moves strictly ONE motor at a time so direct STM32 5V USB power never browns out">
+          <input id="chkSingleMotor" type="checkbox" checked>
+          <span>1-Motor 5V Safe</span>
         </label>
       </div>
 
