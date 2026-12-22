@@ -13,6 +13,8 @@
     dataset: null,
     player: { state: "stopped", t: 0, duration: 0, speed: 1, loop: true },
     draggingSlider: -1,
+    canvasDrag: null,
+    armHandles: {},
     lastManualAt: [0, 0, 0, 0],
     scrubbing: false,
   };
@@ -49,6 +51,8 @@
       const card = document.createElement("div");
       card.className = "servo-card";
       card.style.borderLeftColor = s.color;
+      const decLbl = idx === 0 ? "\u27F2 Left" : idx === 3 ? "\u25B6\u25C0 Close" : "\u25B2 Up";
+      const incLbl = idx === 0 ? "Right \u27F3" : idx === 3 ? "\u25C0\u25B6 Open" : "\u25BC Down";
       card.innerHTML = `
         <div class="servo-top">
           <div>
@@ -62,9 +66,9 @@
           <input id="sNum${idx}" type="number" min="${s.min}" max="${s.max}" value="${s.home}">
         </div>
         <div class="servo-btns">
-          <button type="button" class="btn" id="sDec${idx}">&minus;15&deg;</button>
+          <button type="button" class="btn" id="sDec${idx}">${decLbl}</button>
           <button type="button" class="btn" id="sHome${idx}">Home (${s.home}&deg;)</button>
-          <button type="button" class="btn" id="sInc${idx}">+15&deg;</button>
+          <button type="button" class="btn" id="sInc${idx}">${incLbl}</button>
           <button type="button" class="btn danger" id="sStop${idx}">&#9632; Stop</button>
         </div>
       `;
@@ -97,8 +101,8 @@
       range.addEventListener("change", (e) => sendAngle(e.target.value, true));
       num.addEventListener("change", (e) => sendAngle(e.target.value, true));
 
-      card.querySelector(`#sDec${idx}`).addEventListener("click", () => sendAngle((state.pose[idx] ?? s.home) - 15, true));
-      card.querySelector(`#sInc${idx}`).addEventListener("click", () => sendAngle((state.pose[idx] ?? s.home) + 15, true));
+      card.querySelector(`#sDec${idx}`).addEventListener("click", () => sendAngle((state.pose[idx] ?? s.home) - 6, true));
+      card.querySelector(`#sInc${idx}`).addEventListener("click", () => sendAngle((state.pose[idx] ?? s.home) + 6, true));
       card.querySelector(`#sHome${idx}`).addEventListener("click", () => sendAngle(s.home, true));
       card.querySelector(`#sStop${idx}`).addEventListener("click", () => {
         clearTimeout(timer);
@@ -331,20 +335,117 @@
       ctx.stroke();
     });
 
-    // Joints
-    [[ox, oy, "#00e5ff"], [j1x, j1y, "#ff2bd6"], [j2x, j2y, "#ffd400"]].forEach(([x, y, col]) => {
+    // Joints (clickable/draggable handles on #armCanvas)
+    [[bx, by, "#00e5ff"], [j1x, j1y, "#ff2bd6"], [j2x, j2y, "#ffd400"]].forEach(([x, y, col]) => {
       ctx.fillStyle = col;
       ctx.beginPath();
-      ctx.arc(x, y, 6, 0, Math.PI * 2);
+      ctx.arc(x, y, 8, 0, Math.PI * 2);
       ctx.fill();
     });
 
+    const tipX = j2x + jawLen * Math.cos(a2);
+    const tipY = j2y - jawLen * Math.sin(a2);
+    state.armHandles = {
+      0: { x: bx, y: by, cx, cy },
+      1: { x: j1x, y: j1y },
+      2: { x: j2x, y: j2y },
+      3: { x: tipX, y: tipY },
+    };
+
     ctx.fillStyle = "#8ca2c4";
     ctx.fillText(
-      `SIDE KINEMATICS  |  S:${Math.round(shDeg)}\u00B0  E:${Math.round(elDeg)}\u00B0  CLAW:${Math.round(clawDeg)}\u00B0`,
+      `DRAG JOINTS  |  S:${Math.round(shDeg)}\u00B0  E:${Math.round(elDeg)}\u00B0  CLAW:${Math.round(clawDeg)}\u00B0`,
       235,
       24
     );
+  }
+
+  function setupArmCanvasDrag() {
+    const cv = $("armCanvas");
+    const coords = (e) => {
+      const r = cv.getBoundingClientRect();
+      return {
+        x: ((e.clientX - r.left) / r.width) * cv.width,
+        y: ((e.clientY - r.top) / r.height) * cv.height,
+      };
+    };
+
+    const baseAngleFromPoint = (p) => {
+      const h0 = state.armHandles[0] || { cx: 115, cy: 145 };
+      const rad = Math.atan2(Math.max(4, h0.cy - p.y), p.x - h0.cx);
+      return 180 - (rad * 180) / Math.PI;
+    };
+
+    const applyCanvasAngle = (idx, rawDeg, forceSend) => {
+      const s = state.servos[idx];
+      if (!s) return;
+      const target = Math.max(s.min, Math.min(s.max, Math.round(rawDeg)));
+      state.pose[idx] = target;
+      state.lastManualAt[idx] = Date.now();
+      const r = $(`sRange${idx}`), n = $(`sNum${idx}`), rd = $(`sRead${idx}`);
+      if (r) r.value = target;
+      if (n) n.value = target;
+      if (rd) rd.textContent = `${target}\u00B0`;
+      drawArm();
+
+      const dg = state.canvasDrag;
+      const now = Date.now();
+      if (forceSend || (dg && target !== dg.lastSent && now - dg.lastSentAt >= 120)) {
+        if (dg) { dg.lastSent = target; dg.lastSentAt = now; }
+        api("/api/servo", { json: { servo: idx, angle: target, speed: Number($("manualSpeed").value) } });
+      }
+    };
+
+    cv.addEventListener("pointerdown", (e) => {
+      const p = coords(e);
+      let idx = -1;
+      if (p.x < 225) {
+        idx = 0; // Entire left side of canvas controls Basement circular Left/Right!
+      } else {
+        let bestDist = 55;
+        [1, 2, 3].forEach((k) => {
+          const h = state.armHandles[k];
+          if (!h) return;
+          const d = Math.hypot(p.x - h.x, p.y - h.y);
+          if (d < bestDist) { bestDist = d; idx = k; }
+        });
+      }
+      if (idx < 0) return;
+      cv.setPointerCapture(e.pointerId);
+      state.canvasDrag = {
+        idx,
+        startX: p.x,
+        startY: p.y,
+        startAng: state.pose[idx],
+        lastSent: Math.round(state.pose[idx]),
+        lastSentAt: 0,
+      };
+      if (idx === 0) {
+        applyCanvasAngle(0, baseAngleFromPoint(p), true);
+      }
+    });
+
+    cv.addEventListener("pointermove", (e) => {
+      const dg = state.canvasDrag;
+      if (!dg) return;
+      const p = coords(e);
+      if (dg.idx === 0) {
+        applyCanvasAngle(0, baseAngleFromPoint(p), false);
+      } else if (dg.idx === 3) {
+        applyCanvasAngle(3, dg.startAng + (p.x - dg.startX) * 0.35, false);
+      } else {
+        applyCanvasAngle(dg.idx, dg.startAng + (p.y - dg.startY) * 0.35, false);
+      }
+    });
+
+    const endDrag = () => {
+      const dg = state.canvasDrag;
+      if (!dg) return;
+      state.canvasDrag = null;
+      applyCanvasAngle(dg.idx, state.pose[dg.idx], true);
+    };
+    cv.addEventListener("pointerup", endDrag);
+    cv.addEventListener("pointercancel", endDrag);
   }
 
   function drawPlayhead(ctx, W, H) {
@@ -467,6 +568,7 @@
 
     buildServoCards();
     drawArm();
+    setupArmCanvasDrag();
     await refreshPorts();
 
     $("btnRefreshPorts").addEventListener("click", refreshPorts);

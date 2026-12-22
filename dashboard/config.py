@@ -22,10 +22,10 @@ HOME_POSE = [s["home"] for s in SERVOS]
 
 # Playback / streaming (ultra-slow, smooth, wait-until-finished 1-motor turns)
 SINGLE_MOTOR_DEFAULT = True
-INTER_MOTOR_DWELL_S = 0.55    # calm pause after active motor finishes before next motor starts
+INTER_MOTOR_DWELL_S = 0.70    # calm pause after active motor finishes before next motor starts
 PLAYER_TICK_S = 0.02          # player thread period (50 Hz)
-STREAM_PERIOD_S = 0.08        # gentle serial command pacing
-DEFAULT_STREAM_SPEED = 15     # slow, smooth deg/s during file playback
-DEFAULT_MANUAL_SPEED = 14     # slow, smooth deg/s for manual & directional moves
+STREAM_PERIOD_S = 0.10        # gentle serial command pacing
+DEFAULT_STREAM_SPEED = 6      # ultra-slow 6 deg/s during file playback
+DEFAULT_MANUAL_SPEED = 6      # ultra-slow 6 deg/s for manual & directional moves
 
 MAX_UPLOAD_MB = 300

@@ -139,7 +139,7 @@ def run_verification(samples_dir: str):
     threading.Thread(target=mock_esp32, daemon=True).start()
     rc = client.post("/api/connect", json={"port": f"tcp://127.0.0.1:{tcp_port}"}).get_json()
     assert rc["ok"] and rc["link"]["transport"] == "wifi", f"ESP32 TCP connect failed: {rc}"
-    client.post("/api/servo", json={"servo": 0, "angle": 120, "speed": 25})
+    client.post("/api/servo", json={"servo": 0, "angle": 115, "speed": 6})
     client.post("/api/action", json={"action": "claw_close"})
     client.post("/api/action", json={"action": "estop"})
     time.sleep(0.15)

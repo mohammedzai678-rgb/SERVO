@@ -38,7 +38,7 @@
     $("activeJointTag").textContent = text;
   }
 
-  function getSpeed() { return Number($("ctrlSpeed").value) || 14; }
+  function getSpeed() { return Number($("ctrlSpeed").value) || 6; }
   function getStep()  { return Number($("ctrlStep").value) || 6; }
   function getMode()  { return $("ctrlMode").value; }
   function isInverted(idx) { return Boolean($(`inv${idx}`) && $(`inv${idx}`).checked); }
@@ -107,11 +107,11 @@
     const bMin = state.servos[0]?.min ?? 55;
     const bMax = state.servos[0]?.max ?? 125;
 
-    // Safe sector arc
+    // Safe sector arc (top semicircle: 180 deg + angle in canvas coords)
     ctx.strokeStyle = "#244373";
     ctx.lineWidth = 8;
     ctx.beginPath();
-    ctx.arc(cx, cy, r, Math.PI - (bMin * Math.PI) / 180, Math.PI - (bMax * Math.PI) / 180, true);
+    ctx.arc(cx, cy, r, Math.PI + (bMin * Math.PI) / 180, Math.PI + (bMax * Math.PI) / 180, false);
     ctx.stroke();
 
     const baseRad = Math.PI - (baseDeg * Math.PI) / 180;
@@ -234,17 +234,27 @@
       };
     };
 
+    const baseAngleFromPoint = (p) => {
+      // Point anywhere on left-side Basement dial (cx=135, cy=185) -> circular angle 55..125 deg
+      const rad = Math.atan2(Math.max(4, 185 - p.y), p.x - 135);
+      const deg = 180 - (rad * 180) / Math.PI;
+      return isInverted(0) ? 180 - deg : deg;
+    };
+
     cv.addEventListener("pointerdown", (e) => {
       const p = coords(e);
-      let bestIdx = -1, bestDist = 48;
-      [0, 1, 2, 3].forEach((idx) => {
-        const h = state.handles[idx];
-        if (!h) return;
-        const d = Math.hypot(p.x - h.x, p.y - h.y);
-        if (d < bestDist) { bestDist = d; bestIdx = idx; }
-      });
-      // Fallback: left half controls Basement Left/Right, right half nearest vertical joint
-      if (bestIdx < 0 && p.x < 250) bestIdx = 0;
+      let bestIdx = -1;
+      if (p.x < 255) {
+        bestIdx = 0; // Entire left side controls Basement circular Left/Right!
+      } else {
+        let bestDist = 56;
+        [1, 2, 3].forEach((idx) => {
+          const h = state.handles[idx];
+          if (!h) return;
+          const d = Math.hypot(p.x - h.x, p.y - h.y);
+          if (d < bestDist) { bestDist = d; bestIdx = idx; }
+        });
+      }
       if (bestIdx < 0) return;
 
       cv.setPointerCapture(e.pointerId);
@@ -256,6 +266,16 @@
         lastSentAt: 0,
         lastSentVal: Math.round(state.pose[bestIdx]),
       };
+      if (bestIdx === 0) {
+        const s0 = state.servos[0];
+        const t0 = Math.max(s0.min, Math.min(s0.max, Math.round(baseAngleFromPoint(p))));
+        state.pose[0] = t0;
+        state.dragging.lastTarget = t0;
+        state.dragging.lastSentVal = t0;
+        state.dragging.lastSentAt = Date.now();
+        updateReadouts();
+        api("/api/servo", { json: { servo: 0, angle: t0, speed: getSpeed() } });
+      }
       setTag(`DRAGGING: ${state.servos[bestIdx].name.toUpperCase()} ONLY`);
       drawCanvas();
     });
@@ -267,15 +287,16 @@
       const s = state.servos[dg.idx];
       const inv = isInverted(dg.idx) ? -1 : 1;
 
-      // Gentle 0.35 deg per pixel dragged: Base & Claw use horizontal dx, Shoulder & Elbow use vertical dy
-      let deltaDeg = 0;
-      if (dg.idx === 0 || dg.idx === 3) {
-        deltaDeg = (p.x - dg.startX) * 0.35 * inv;
+      let rawTarget;
+      if (dg.idx === 0) {
+        rawTarget = baseAngleFromPoint(p);
+      } else if (dg.idx === 3) {
+        rawTarget = dg.startAng + (p.x - dg.startX) * 0.35 * inv;
       } else {
-        deltaDeg = (p.y - dg.startY) * 0.35 * inv;
+        rawTarget = dg.startAng + (p.y - dg.startY) * 0.35 * inv;
       }
 
-      const target = Math.max(s.min, Math.min(s.max, Math.round(dg.startAng + deltaDeg)));
+      const target = Math.max(s.min, Math.min(s.max, Math.round(rawTarget)));
       dg.lastTarget = target;
       state.pose[dg.idx] = target;
       updateReadouts();

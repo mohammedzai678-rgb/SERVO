@@ -69,12 +69,12 @@ typedef enum {
 #define SERVO_HOME_ELBOW_DEG       90.0f
 #define SERVO_HOME_CLAW_DEG        105.0f
 
-/* Slow, silky-smooth motion parameters */
-#define SERVO_HOME_SPEED_DPS       14.0f  /* Ultra-gentle 14 deg/s glide      */
-#define SERVO_UPDATE_PERIOD_MS     10U    /* 100 Hz micro-stepping (0.14 deg) */
-#define SERVO_EASE_WINDOW_DEG      7.0f   /* Soft deceleration zone near goal */
+/* Ultra-slow, silky-smooth motion parameters */
+#define SERVO_HOME_SPEED_DPS       6.0f   /* Ultra-slow 6 deg/s robotic glide */
+#define SERVO_UPDATE_PERIOD_MS     10U    /* 100 Hz micro-stepping (0.06 deg) */
+#define SERVO_EASE_WINDOW_DEG      8.0f   /* Soft deceleration zone near goal */
 #define SERVO_STARTUP_STAGGER_MS   500U   /* Enable 1 PWM channel per 500 ms  */
-#define SERVO_INTER_MOTOR_PAUSE_MS 380U   /* Calm pause between queued motors */
+#define SERVO_INTER_MOTOR_PAUSE_MS 450U   /* Calm pause between queued motors */
 
 /* 1 = Strictly move ONLY ONE motor at a time */
 #define SERVO_SINGLE_MOTOR_AT_A_TIME 1

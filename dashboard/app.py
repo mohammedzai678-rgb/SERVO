@@ -98,7 +98,7 @@ def _clamp_angle(idx: int, val: float) -> int:
 
 
 def _ensure_manual_speed(speed: int):
-    speed = max(5, min(60, int(speed)))
+    speed = max(2, min(30, int(speed)))
     ws.manual_speed = speed
     if link.connected and ws._last_sent_speed != speed:
         link.send(f"V{speed}", quiet=True)
@@ -226,7 +226,7 @@ def api_direction():
     d = (body.get("dir") or "").strip().lower()
     mode = (body.get("mode") or "step").strip().lower()   # step | hold
     step = max(1, min(25, int(body.get("step", 6))))
-    speed = max(5, min(60, int(body.get("speed", ws.manual_speed))))
+    speed = max(2, min(30, int(body.get("speed", ws.manual_speed))))
     invert = bool(body.get("invert", False))
 
     if d in ("hold_stop", "freeze", "stop"):
@@ -488,7 +488,7 @@ def api_player():
     if "only_motor" in body:
         player.set_only_motor(int(body["only_motor"]))
     if "stream_speed" in body:
-        player.stream_speed = max(5, min(120, int(body["stream_speed"])))
+        player.stream_speed = max(2, min(30, int(body["stream_speed"])))
         if link.connected and player.state == "playing":
             link.send(f"V{player.stream_speed}", quiet=True)
 

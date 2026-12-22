@@ -27,8 +27,8 @@ extern "C" {
 #include "stm32f4xx_hal.h"
 
 #define UART_CMD_MAX_PORTS          2U      /* USB VCP (USART2) + ESP32 (USART1) */
-#define UART_CMD_DEFAULT_SPEED_DPS  14.0f   /* Ultra-slow, smooth default speed  */
-#define UART_CMD_MAX_SPEED_DPS      60.0f   /* Capped for slow 5V operation      */
+#define UART_CMD_DEFAULT_SPEED_DPS  6.0f    /* Ultra-slow 6 deg/s default speed  */
+#define UART_CMD_MAX_SPEED_DPS      30.0f   /* Hard-capped slow 5V operation     */
 #define UART_CMD_RX_BUF_SIZE        256U    /* Ring buffer size (power of 2)     */
 #define UART_CMD_LINE_MAX_LEN       40U     /* Max characters per command        */
 

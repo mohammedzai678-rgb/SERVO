@@ -47,10 +47,10 @@ typedef enum {
     DEMO_RETURN_HOME
 } demo_step_t;
 
-/* Slow, smooth demo speeds (deg/s) & reduced non-extreme demo angles */
-#define DEMO_MOVE_SPEED_DPS     14.0f
-#define DEMO_CLAW_SPEED_DPS     18.0f
-#define DEMO_SETTLE_MS          500U
+/* Ultra-slow, smooth demo speeds (deg/s) & reduced non-extreme demo angles */
+#define DEMO_MOVE_SPEED_DPS     6.0f
+#define DEMO_CLAW_SPEED_DPS     7.0f
+#define DEMO_SETTLE_MS          600U
 
 #define DEMO_PICK_BASE_DEG      65.0f
 #define DEMO_PLACE_BASE_DEG     115.0f
@@ -249,8 +249,8 @@ void servo_move_smooth(servo_id_t servo_id,
         return;
     }
 
-    /* Cap maximum speed to 60 deg/s so motion is ALWAYS slow and smooth. */
-    float safe_speed = clamp_f(speed_deg_per_sec, 4.0f, 60.0f);
+    /* Cap maximum speed to 30 deg/s so ALL motors ALWAYS move slowly & smoothly. */
+    float safe_speed = clamp_f(speed_deg_per_sec, 2.0f, 30.0f);
 
     servo_state_t *s = &s_servos[servo_id];
     float clamped = clamp_f(target_angle, s->min_deg, s->max_deg);
@@ -390,18 +390,18 @@ static void step_single_servo(uint32_t idx, uint32_t now)
     float abs_diff = abs_f(diff);
 
     /* S-curve velocity profile:
-     *   1) Ease-in over first 280 ms from standstill (eliminates start jerk)
+     *   1) Ease-in over first 420 ms from standstill (eliminates start jerk)
      *   2) Ease-out inside final SERVO_EASE_WINDOW_DEG (eliminates stop jerk) */
     float eff_speed = s->speed_dps;
     uint32_t since_start = now - s->move_start_ms;
-    if (since_start < 280U) {
-        float ramp_in = 0.30f + 0.70f * ((float)since_start / 280.0f);
+    if (since_start < 420U) {
+        float ramp_in = 0.25f + 0.75f * ((float)since_start / 420.0f);
         eff_speed *= ramp_in;
     }
     if (abs_diff < SERVO_EASE_WINDOW_DEG) {
         float scale = abs_diff / SERVO_EASE_WINDOW_DEG;
-        if (scale < 0.28f) {
-            scale = 0.28f;
+        if (scale < 0.25f) {
+            scale = 0.25f;
         }
         eff_speed *= scale;
     }

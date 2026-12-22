@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NEURO-ARM // 4-DOF STM32 + ESP32 Beast Dashboard</title>
-  <link rel="stylesheet" href="/static/styles.css?v=6">
+  <link rel="stylesheet" href="/static/styles.css?v=7">
 </head>
 <body>
   <header class="topbar">
@@ -40,7 +40,7 @@
         </div>
       </div>
 
-      <canvas id="armCanvas" width="560" height="270"></canvas>
+      <canvas id="armCanvas" width="560" height="270" style="cursor:grab;touch-action:none" title="Drag Left dial for Basement Left/Right, or drag Pink/Gold/Green joints Up/Down"></canvas>
 
       <div class="quick-actions">
         <button class="btn" data-action="home">Home Pose</button>
@@ -52,9 +52,9 @@
       </div>
 
       <div class="speed-row">
-        <label for="manualSpeed">Motor Speed (Ultra-Slow &amp; Smooth)</label>
-        <input id="manualSpeed" type="range" min="6" max="45" value="14">
-        <span id="manualSpeedVal">14 &deg;/s</span>
+        <label for="manualSpeed">All-Motor Speed (Ultra-Slow)</label>
+        <input id="manualSpeed" type="range" min="2" max="25" value="6">
+        <span id="manualSpeedVal">6 &deg;/s</span>
       </div>
 
       <div id="servoCards" class="servo-cards"></div>
@@ -186,6 +186,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>
