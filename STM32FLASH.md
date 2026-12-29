@@ -1,11 +1,13 @@
 # STM32FLASH.md — Build & Flash Guide (NUCLEO-F446RE / NUCLEO-F401RE)
 
-The firmware in `Core/` is pre-configured for **direct STM32 `5V` power** (one-motor-at-a-time motion + non-extreme safe angle limits) on:
-- **Base**: `D12` (`PA6`, `TIM3_CH1`)
-- **Shoulder**: `D11` (`PA7`, `TIM3_CH2`)
-- **Elbow**: `D10` (`PB6`, `TIM4_CH1`)
-- **Claw**: `D6` (`PB10`, `TIM2_CH3`)
-- **UART**: `PA2` TX / `PA3` RX (`USART2`, `115200 8N1`) + optional ESP32 `D8`/`D2` (`USART1`)
+Self-contained STM32 HAL firmware in `Core/Src/main.c` featuring:
+- **Base**: `D6` (`PB10`, `TIM2_CH3`) — `0°..170°` (`70°` Center)
+- **Shoulder**: `D5` (`PB4`, `TIM3_CH1`) — `90°..150°` (`100°` Return)
+- **Elbow**: `D9` (`PC7`, `TIM3_CH2`) — `120°..170°` (`130°` Return)
+- **Claw / Jaw**: `D10` (`PB6`, `TIM4_CH1`) — full `500–2500 µs` torque 360° timed Open (`O`/`C1`/`JO`) & Close (`K`/`C0`/`JC`) + `180°` positional option (`JM1`)
+- **IR Obstacle Avoidance + Buzzer**: `A0` (`PA0`), `A1` (`PA1`), `D7` (`PA8`)
+- **Wear-Leveled Flash Power-Cut Recovery**: `FLASH_SECTOR_7` (`0x08060000`, saved at rest so UART streaming never stalls)
+- **Dual UART (`115200 8N1`)**: `USART2` (`PA2`/`PA3` USB ST-LINK) + `USART1` (`D8`/`D2` ESP32 Wireless Bridge)
 
 ---
 
@@ -15,6 +17,8 @@ Plug in the Nucleo USB cable (`CN1` ST-LINK port) and run from `c:\Users\moham\D
 
 ### Build
 ```powershell
+$gcc = "C:\ST\STM32CubeIDE_2.2.0\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.14.3.rel1.win32_1.0.100.202602081740\tools\bin"
+$env:PATH = "$gcc;$env:PATH"
 & "C:\ST\STM32CubeIDE_2.2.0\STM32CubeIDE\plugins\com.st.stm32cube.ide.mcu.externaltools.make.win32_2.2.200.202604021615\tools\bin\make.exe" -j8
 ```
 
@@ -29,40 +33,4 @@ Plug in the Nucleo USB cable (`CN1` ST-LINK port) and run from `c:\Users\moham\D
 
 1. Open File Explorer and locate the **`NODE_F446RE`** (or `NODE_F401RE`) USB drive.
 2. Drag **`build\servo_arm.bin`** onto the drive.
-3. Wait ~2 seconds for `LD1` to finish flashing; the board resets, enables PWM one motor every `450 ms`, and homes sequentially (`90°, 90°, 90°, 125°`).
-
----
-
-## 3. STM32CubeMX / STM32CubeIDE Settings Reference
-
-If configuring a `.ioc` in CubeMX:
-- **TIM3** (`Internal Clock`, `ARR = 19999`, `Pulse = 1500`):
-  - `Channel1` → **PWM Generation CH1** on **`PA6` (`D12`)** *(Base)*
-  - `Channel2` → **PWM Generation CH2** on **`PA7` (`D11`)** *(Shoulder)*
-- **TIM4** (`Internal Clock`, `ARR = 19999`, `Pulse = 1500`):
-  - `Channel1` → **PWM Generation CH1** on **`PB6` (`D10`)** *(Elbow)*
-- **TIM2** (`Internal Clock`, `ARR = 19999`, `Pulse = 1500`):
-  - `Channel3` → **PWM Generation CH3** on **`PB10` (`D6`)** *(Claw)*
-- **USART2** (`Asynchronous`, `115200 8N1`, `PA2` TX / `PA3` RX):
-  - **NVIC**: `USART2 global interrupt` → **Enabled**
-- **USART1** *(optional ESP32 bridge, `115200 8N1`, `PA9` TX / `PA10` RX)*:
-  - **NVIC**: `USART1 global interrupt` → **Enabled**
-
----
-
-## 4. Key Safety Knobs in `Core/Inc/servo.h`
-
-```c
-/* Non-extreme safe mechanical limits (prevents stall current on STM32 5V) */
-#define SERVO_BASE_MIN_DEG      30.0f
-#define SERVO_BASE_MAX_DEG      150.0f
-#define SERVO_SHOULDER_MIN_DEG  35.0f
-#define SERVO_SHOULDER_MAX_DEG  145.0f
-#define SERVO_ELBOW_MIN_DEG     35.0f
-#define SERVO_ELBOW_MAX_DEG     145.0f
-#define SERVO_CLAW_CLOSED_DEG   45.0f
-#define SERVO_CLAW_OPEN_DEG     125.0f
-
-/* 1 = Strictly move ONLY ONE motor at a time (default for STM32 5V power) */
-#define SERVO_SINGLE_MOTOR_AT_A_TIME 1
-```
+3. Wait ~2 seconds for `LD1` to finish blinking; the board restores its last saved pose without jumping and smoothly glides to the Return Position (`Base=70°, Shoulder=100°, Elbow=130°, Claw Closed`).

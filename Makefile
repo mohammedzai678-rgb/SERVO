@@ -28,8 +28,6 @@ C_INCLUDES = \
 
 C_SOURCES = \
 Core/Src/main.c \
-Core/Src/servo.c \
-Core/Src/uart_cmd.c \
 Core/Src/stm32f4xx_it.c \
 Core/Src/stm32f4xx_hal_msp.c \
 Core/Src/system_stm32f4xx.c \

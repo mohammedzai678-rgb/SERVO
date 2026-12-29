@@ -1,13 +1,14 @@
-/* Directional & Drag-to-Move 1-Motor-at-a-Time Continuous-Servo Controller (/control) */
+/* Directional & Drag-to-Move Controller (/control) aligned with integrated STM32 HAL main.c */
 (() => {
   const state = {
     servos: [],
-    pose: [90, 90, 90, 90],
-    neutrals: [94, 94, 94, 94],
+    pose: [70, 100, 130, 45],
+    jawStop: 90,
+    jawMode: 0,
     connected: false,
     lastLogId: 0,
     holdingDir: null,
-    dragging: null, // { idx, startX, startY, startAng, activeDir }
+    dragging: null,
     handles: {},
   };
 
@@ -39,21 +40,21 @@
     $("activeJointTag").textContent = text;
   }
 
-  function getPower() { return Number($("ctrlPower").value) || 100; }
-  function getHold()  { return Number($("ctrlHold").value) || 120; }
+  function getSpeed() { return Number($("ctrlSpeed").value) || 55; }
+  function getStep()  { return Number($("ctrlStep").value) || 12; }
   function getMode()  { return $("ctrlMode").value; }
   function isInverted(idx) { return Boolean($(`inv${idx}`) && $(`inv${idx}`).checked); }
 
   async function sendDirection(dir, idx, modeOverride) {
     const mode = modeOverride || getMode();
     const label = state.servos[idx]?.name?.toUpperCase() || dir.toUpperCase();
-    setTag(mode === "hold" ? `GLIDING: ${label}` : `PULSE: ${label} (94\u2192peak\u219294)`);
+    setTag(`MOVING: ${label}`);
     const res = await api("/api/direction", {
       json: {
         dir,
         mode,
-        hold_ms: getHold(),
-        power: getPower(),
+        step: getStep(),
+        speed: getSpeed(),
         invert: isInverted(idx),
       },
     });
@@ -62,27 +63,12 @@
       updateReadouts();
       drawCanvas();
     }
-    if (res && res.cmd && mode === "step") {
-      setTimeout(() => {
-        if (!state.holdingDir && !state.dragging) setTag("STOPPED @ 94 (READY)");
-      }, 650 + getHold());
-    }
-  }
-
-  async function releaseHold() {
-    state.holdingDir = null;
-    document.querySelectorAll(".dir-btn.active-hold").forEach((b) => b.classList.remove("active-hold"));
-    setTag("RAMPING -> STOP (94)");
-    await api("/api/direction", { json: { dir: "release" } });
-    setTimeout(() => {
-      if (!state.holdingDir && !state.dragging) setTag("STOPPED @ 94 (READY)");
-    }, 350);
   }
 
   async function freezeMotion() {
     state.holdingDir = null;
     document.querySelectorAll(".dir-btn.active-hold").forEach((b) => b.classList.remove("active-hold"));
-    setTag("ALL STOPPED @ 94");
+    setTag("STOPPED");
     const res = await api("/api/direction", { json: { dir: "stop" } });
     if (res && Array.isArray(res.pose)) {
       state.pose = res.pose;
@@ -94,36 +80,23 @@
   async function killPwm() {
     state.holdingDir = null;
     document.querySelectorAll(".dir-btn.active-hold").forEach((b) => b.classList.remove("active-hold"));
-    setTag("E-STOP -> ALL @ 94");
+    setTag("E-STOP");
     await api("/api/direction", { json: { dir: "estop" } });
   }
 
-  async function setNeutral(servoIdx, stopVal) {
-    const clamped = Math.max(75, Math.min(115, Math.round(stopVal)));
-    const payload = servoIdx === null ? { stop_val: clamped } : { servo: servoIdx, stop_val: clamped };
-    const res = await api("/api/neutral", { json: payload });
-    if (res && Array.isArray(res.neutrals)) {
-      state.neutrals = res.neutrals;
-      updateNeutralReadouts();
-    }
-  }
-
-  function updateNeutralReadouts() {
-    for (let i = 0; i < 4; i++) {
-      const el = $(`nVal${i}`);
-      if (el) el.textContent = state.neutrals[i];
-      const btn = document.querySelector(`[data-stop="${i}"]`);
-      if (btn) btn.textContent = state.neutrals[i];
-    }
-    const allEl = $("trimAllVal");
-    if (allEl) allEl.textContent = state.neutrals[0];
-  }
-
   function updateReadouts() {
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 3; i++) {
       const el = $(`ang${i}`);
       if (el) el.textContent = `${Math.round(state.pose[i])}\u00B0`;
     }
+    const cEl = $("ang3");
+    if (cEl) {
+      cEl.textContent = state.jawMode === 0
+        ? (state.pose[3] >= 95 ? "OPEN" : "CLOSED")
+        : `${Math.round(state.pose[3])}\u00B0`;
+    }
+    $("jawStopVal").textContent = state.jawStop;
+    $("btnStopJaw").textContent = state.jawStop;
   }
 
   // --------------------------------------------------- Interactive Canvas
@@ -133,7 +106,6 @@
     const W = cv.width, H = cv.height;
     ctx.clearRect(0, 0, W, H);
 
-    // Grid
     ctx.strokeStyle = "#111e38";
     ctx.lineWidth = 1;
     for (let x = 0; x < W; x += 35) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
@@ -141,20 +113,19 @@
 
     const [baseDeg, shDeg, elDeg, clawDeg] = state.pose;
 
-    // 1. BASEMENT TOP-VIEW (Left <-> Right Circular Motion)
-    const cx = 135, cy = 185, r = 82;
-    const bMin = state.servos[0]?.min ?? 55;
-    const bMax = state.servos[0]?.max ?? 125;
-
+    // 1. BASE TOP-VIEW (170 = Left, 70 = Center, 0 = Right)
+    const cx = 135, cy = 190, r = 84;
     ctx.strokeStyle = "#244373";
     ctx.lineWidth = 8;
     ctx.beginPath();
-    ctx.arc(cx, cy, r, Math.PI + (bMin * Math.PI) / 180, Math.PI + (bMax * Math.PI) / 180, false);
+    ctx.arc(cx, cy, r, Math.PI, 0, false);
     ctx.stroke();
 
-    const baseRad = Math.PI - (baseDeg * Math.PI) / 180;
-    const bx = cx + r * Math.cos(baseRad);
-    const by = cy - r * Math.sin(baseRad);
+    const baseVisRad = baseDeg <= 70
+      ? (baseDeg / 70.0) * (Math.PI / 2)
+      : (Math.PI / 2) + ((baseDeg - 70.0) / 100.0) * (Math.PI / 2);
+    const bx = cx + r * Math.cos(baseVisRad);
+    const by = cy - r * Math.sin(baseVisRad);
 
     ctx.strokeStyle = "#00e5ff";
     ctx.lineWidth = 5;
@@ -170,12 +141,12 @@
 
     ctx.fillStyle = "#8ca2c4";
     ctx.font = "bold 12px Segoe UI, sans-serif";
-    ctx.fillText(`\u2190 DRAG BASEMENT LEFT / RIGHT \u2192`, cx - 102, cy + 42);
+    ctx.fillText(`\u2190 LEFT (170\u00B0)   |   CENTER (70\u00B0)   |   RIGHT (0\u00B0) \u2192`, cx - 122, cy + 42);
     ctx.fillStyle = "#00e5ff";
-    ctx.fillText(`D12 BASE: ${Math.round(baseDeg)}\u00B0  (STOP ${state.neutrals[0]})`, cx - 80, cy + 60);
+    ctx.fillText(`D6 BASE: ${Math.round(baseDeg)}\u00B0`, cx - 45, cy + 62);
 
-    // 2. SIDE KINEMATICS (Shoulder D11 Up/Down, Elbow D10 Fwd/Back, Claw D6)
-    const ox = 395, oy = 265;
+    // 2. SIDE KINEMATICS (Shoulder D5 90=Up..150=Down, Elbow D9 120=Up..170=Straight, Claw D10)
+    const ox = 395, oy = 268;
     const L1 = 96, L2 = 86;
 
     ctx.fillStyle = "#1a2a4a";
@@ -184,11 +155,13 @@
     ctx.lineWidth = 2;
     ctx.strokeRect(ox - 40, oy, 80, 18);
 
-    const a1 = ((180 - shDeg) * Math.PI) / 180;
+    const shNorm = Math.max(0, Math.min(1, (shDeg - 90) / 60));
+    const a1 = ((82 - shNorm * 60) * Math.PI) / 180;
     const j1x = ox + L1 * Math.cos(a1);
     const j1y = oy - L1 * Math.sin(a1);
 
-    const a2 = a1 - ((elDeg - 90) * Math.PI) / 180;
+    const elNorm = Math.max(0, Math.min(1, (elDeg - 120) / 50));
+    const a2 = a1 + ((35 * (1 - elNorm) - 10 * elNorm) * Math.PI) / 180;
     const j2x = j1x + L2 * Math.cos(a2);
     const j2y = j1y - L2 * Math.sin(a2);
 
@@ -207,10 +180,8 @@
     ctx.lineTo(j2x, j2y);
     ctx.stroke();
 
-    const cMin = state.servos[3]?.min ?? 60;
-    const cMax = state.servos[3]?.max ?? 110;
-    const cNorm = Math.max(0, Math.min(1, (clawDeg - cMin) / Math.max(1, cMax - cMin)));
-    const spread = 0.12 + cNorm * 0.50;
+    const cNorm = Math.max(0, Math.min(1, (clawDeg - 45) / 90));
+    const spread = 0.10 + cNorm * 0.50;
     const jawLen = 32;
     const tipX = j2x + jawLen * Math.cos(a2);
     const tipY = j2y - jawLen * Math.sin(a2);
@@ -237,9 +208,9 @@
       ctx.fillText(label, x + 14, y + 4);
     };
 
-    drawHandle(j1x, j1y, "#ff2bd6", state.dragging?.idx === 1, `D11 SHOULDER ${Math.round(shDeg)}\u00B0 (\u2195)`);
-    drawHandle(j2x, j2y, "#ffd400", state.dragging?.idx === 2, `D10 ELBOW ${Math.round(elDeg)}\u00B0 (\u2195)`);
-    drawHandle(tipX, tipY, "#39ff88", state.dragging?.idx === 3, `D6 CLAW ${Math.round(clawDeg)}\u00B0`);
+    drawHandle(j1x, j1y, "#ff2bd6", state.dragging?.idx === 1, `D5 SHOULDER ${Math.round(shDeg)}\u00B0 (\u2195)`);
+    drawHandle(j2x, j2y, "#ffd400", state.dragging?.idx === 2, `D9 ELBOW ${Math.round(elDeg)}\u00B0 (\u2195)`);
+    drawHandle(tipX, tipY, "#39ff88", state.dragging?.idx === 3, `D10 CLAW ${clawDeg >= 95 ? "OPEN" : "CLOSED"}`);
 
     state.handles = {
       0: { x: bx, y: by },
@@ -251,8 +222,8 @@
     ctx.fillStyle = "#8ca2c4";
     ctx.font = "12px Segoe UI, sans-serif";
     ctx.fillText(
-      `SIDE KINEMATICS  |  SHOULDER:${Math.round(shDeg)}\u00B0   ELBOW:${Math.round(elDeg)}\u00B0   CLAW:${Math.round(clawDeg)}\u00B0`,
-      265,
+      `SIDE KINEMATICS  |  SHOULDER:${Math.round(shDeg)}\u00B0   ELBOW:${Math.round(elDeg)}\u00B0   CLAW:${clawDeg >= 95 ? "OPEN" : "CLOSED"}`,
+      250,
       24
     );
   }
@@ -267,26 +238,12 @@
       };
     };
 
-    const dirFromDrag = (idx, p, dg) => {
-      if (idx === 0) {
-        // Left of dial center (cx=135) -> base_left, right -> base_right
-        const dx = p.x - 135;
-        if (Math.abs(dx) < 8) return null;
-        return dx < 0 ? "base_left" : "base_right";
-      }
-      if (idx === 1) {
-        const dy = p.y - dg.startY;
-        if (Math.abs(dy) < 8) return null;
-        return dy < 0 ? "shoulder_up" : "shoulder_down";
-      }
-      if (idx === 2) {
-        const dy = p.y - dg.startY;
-        if (Math.abs(dy) < 8) return null;
-        return dy < 0 ? "elbow_forward" : "elbow_backward";
-      }
-      const dx = p.x - dg.startX;
-      if (Math.abs(dx) < 8) return null;
-      return dx > 0 ? "claw_open" : "claw_close";
+    const baseAngleFromPoint = (p) => {
+      const rad = Math.atan2(Math.max(4, 190 - p.y), p.x - 135);
+      const deg = rad <= Math.PI / 2
+        ? (rad / (Math.PI / 2)) * 70.0
+        : 70.0 + ((rad - Math.PI / 2) / (Math.PI / 2)) * 100.0;
+      return isInverted(0) ? 170 - deg : deg;
     };
 
     cv.addEventListener("pointerdown", (e) => {
@@ -311,57 +268,67 @@
         startX: p.x,
         startY: p.y,
         startAng: state.pose[bestIdx],
-        activeDir: null,
+        lastSentAt: 0,
+        lastSentVal: Math.round(state.pose[bestIdx]),
       };
       if (bestIdx === 0) {
-        const d0 = dirFromDrag(0, p, state.dragging);
-        if (d0) {
-          state.dragging.activeDir = d0;
-          sendDirection(d0, 0, "hold");
-        }
+        const s0 = state.servos[0];
+        const t0 = Math.max(s0.min, Math.min(s0.max, Math.round(baseAngleFromPoint(p))));
+        state.pose[0] = t0;
+        state.dragging.lastTarget = t0;
+        state.dragging.lastSentVal = t0;
+        state.dragging.lastSentAt = Date.now();
+        updateReadouts();
+        api("/api/servo", { json: { servo: 0, angle: t0, speed: getSpeed() } });
       }
       setTag(`DRAGGING: ${state.servos[bestIdx].name.toUpperCase()}`);
       drawCanvas();
     });
 
     cv.addEventListener("pointermove", (e) => {
-      const dg = state.dragging;
-      if (!dg) return;
+      if (!state.dragging) return;
       const p = coords(e);
+      const dg = state.dragging;
       const s = state.servos[dg.idx];
       const inv = isInverted(dg.idx) ? -1 : 1;
 
-      let rawTarget = dg.startAng;
+      let rawTarget;
       if (dg.idx === 0) {
-        const rad = Math.atan2(Math.max(4, 185 - p.y), p.x - 135);
-        const deg = 180 - (rad * 180) / Math.PI;
-        rawTarget = isInverted(0) ? 180 - deg : deg;
+        rawTarget = baseAngleFromPoint(p);
       } else if (dg.idx === 3) {
-        rawTarget = dg.startAng + (p.x - dg.startX) * 0.35 * inv;
+        rawTarget = dg.startAng + (p.x - dg.startX) * 0.65 * inv;
       } else {
-        rawTarget = dg.startAng + (p.y - dg.startY) * 0.35 * inv;
+        rawTarget = dg.startAng + (p.y - dg.startY) * 0.45 * inv;
       }
-      state.pose[dg.idx] = Math.max(s.min, Math.min(s.max, Math.round(rawTarget)));
+
+      const target = Math.max(s.min, Math.min(s.max, Math.round(rawTarget)));
+      dg.lastTarget = target;
+      state.pose[dg.idx] = target;
       updateReadouts();
       drawCanvas();
 
-      const nextDir = dirFromDrag(dg.idx, p, dg);
-      if (nextDir && nextDir !== dg.activeDir) {
-        dg.activeDir = nextDir;
-        sendDirection(nextDir, dg.idx, "hold");
+      const now = Date.now();
+      if (dg.idx !== 3 && target !== dg.lastSentVal && now - dg.lastSentAt >= 120) {
+        dg.lastSentVal = target;
+        dg.lastSentAt = now;
+        api("/api/servo", { json: { servo: dg.idx, angle: target, speed: getSpeed() } });
       }
     });
 
     const endDrag = () => {
+      if (!state.dragging) return;
       const dg = state.dragging;
-      if (!dg) return;
       state.dragging = null;
       drawCanvas();
-      if (dg.activeDir) {
-        releaseHold();
-      } else {
-        setTag("STOPPED @ 94 (READY)");
+      if (dg.idx === 3) {
+        const wantOpen = state.pose[3] >= 90;
+        state.pose[3] = wantOpen ? 135 : 45;
+        updateReadouts();
+        api("/api/action", { json: { action: wantOpen ? "claw_open" : "claw_close" } });
+      } else if (dg.lastTarget !== undefined && dg.lastTarget !== dg.lastSentVal) {
+        api("/api/servo", { json: { servo: dg.idx, angle: dg.lastTarget, speed: getSpeed() } });
       }
+      setTag("READY");
     };
     cv.addEventListener("pointerup", endDrag);
     cv.addEventListener("pointercancel", endDrag);
@@ -407,9 +374,13 @@
         updateReadouts();
         drawCanvas();
       }
-      if (s.player && Array.isArray(s.player.neutrals)) {
-        state.neutrals = s.player.neutrals;
-        updateNeutralReadouts();
+      if (s.player) {
+        if (typeof s.player.jaw_stop === "number") state.jawStop = s.player.jaw_stop;
+        if (typeof s.player.jaw_mode === "number") {
+          state.jawMode = s.player.jaw_mode;
+          $("ctrlJawMode").value = String(state.jawMode);
+        }
+        updateReadouts();
       }
       (s.logs || []).forEach((e) => {
         state.lastLogId = Math.max(state.lastLogId, e.id);
@@ -422,34 +393,38 @@
     const cfg = await api("/api/config");
     state.servos = cfg.servos;
     state.pose = [...cfg.home];
-    if (Array.isArray(cfg.neutrals)) state.neutrals = [...cfg.neutrals];
-    $("ctrlPower").value = cfg.pulse_power || 100;
-    $("ctrlPowerVal").textContent = `${$("ctrlPower").value}%`;
-    $("ctrlHold").value = cfg.hold_ms || 120;
-    $("ctrlHoldVal").textContent = `${$("ctrlHold").value} ms`;
+    state.jawStop = cfg.jaw_stop ?? 90;
+    state.jawMode = cfg.jaw_mode ?? 0;
+
+    $("ctrlSpeed").value = cfg.manual_speed ?? 55;
+    $("ctrlSpeedVal").textContent = `${$("ctrlSpeed").value}%`;
+    $("ctrlJawMode").value = String(state.jawMode);
     updateReadouts();
-    updateNeutralReadouts();
     drawCanvas();
     setupCanvasDrag();
     await refreshPorts();
 
-    $("ctrlPower").addEventListener("input", (e) => {
-      $("ctrlPowerVal").textContent = `${e.target.value}%`;
-    });
-    $("ctrlHold").addEventListener("input", (e) => {
-      $("ctrlHoldVal").textContent = `${e.target.value} ms`;
+    $("ctrlSpeed").addEventListener("input", (e) => {
+      $("ctrlSpeedVal").textContent = `${e.target.value}%`;
     });
 
-    // Global & per-servo neutral SERVO_STOP (94) calibration trim
-    $("trimAllDec").addEventListener("click", () => setNeutral(null, state.neutrals[0] - 1));
-    $("trimAllInc").addEventListener("click", () => setNeutral(null, state.neutrals[0] + 1));
-    document.querySelectorAll("[data-trim]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const idx = Number(btn.dataset.trim);
-        const delta = Number(btn.dataset.delta);
-        setNeutral(idx, state.neutrals[idx] + delta);
-      });
+    $("ctrlJawMode").addEventListener("change", async (e) => {
+      state.jawMode = Number(e.target.value);
+      await api("/api/neutral", { json: { jaw_mode: state.jawMode } });
+      updateReadouts();
     });
+
+    const nudgeJawTrim = async (delta) => {
+      const next = Math.max(75, Math.min(110, state.jawStop + delta));
+      const res = await api("/api/neutral", { json: { stop_val: next } });
+      if (res && typeof res.jaw_stop === "number") {
+        state.jawStop = res.jaw_stop;
+        updateReadouts();
+      }
+    };
+    $("jawTrimDec").addEventListener("click", () => nudgeJawTrim(-1));
+    $("jawTrimInc").addEventListener("click", () => nudgeJawTrim(+1));
+    $("btnStopJaw").addEventListener("click", () => api("/api/action", { json: { action: "stop_3" } }));
 
     $("btnConnect").addEventListener("click", async () => {
       if (state.connected) {
@@ -462,20 +437,22 @@
     });
 
     $("btnEStop").addEventListener("click", killPwm);
-    $("btnKillAll").addEventListener("click", killPwm);
     $("btnFreezeAll").addEventListener("click", freezeMotion);
-    $("btnHomeAll").addEventListener("click", () => api("/api/direction", { json: { dir: "home" } }));
+    $("btnReturnAll").addEventListener("click", () => api("/api/direction", { json: { dir: "return", speed: getSpeed() } }));
+    $("btnArmUp").addEventListener("click", () => api("/api/direction", { json: { dir: "arm_up", speed: getSpeed() } }));
+    $("btnArmDown").addEventListener("click", () => api("/api/direction", { json: { dir: "arm_down", speed: getSpeed() } }));
 
-    // Per-motor center STOP (94) buttons
-    document.querySelectorAll("[data-stop]").forEach((btn) => {
+    document.querySelectorAll("[data-home]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const idx = Number(btn.dataset.stop);
-        setTag(`STOPPED ${state.servos[idx]?.name?.toUpperCase() || idx} @ ${state.neutrals[idx]}`);
-        api("/api/action", { json: { action: `stop_${idx}` } });
+        const idx = Number(btn.dataset.home);
+        const h = state.servos[idx].home;
+        state.pose[idx] = h;
+        updateReadouts();
+        drawCanvas();
+        api("/api/servo", { json: { servo: idx, angle: h, speed: getSpeed() } });
       });
     });
 
-    // Directional D-Pad buttons (Smooth Pulse default, OR Hold-to-Glide + KR)
     document.querySelectorAll(".dir-btn").forEach((btn) => {
       const dir = btn.dataset.dir;
       const idx = Number(btn.dataset.idx);
@@ -483,33 +460,31 @@
       btn.addEventListener("pointerdown", (e) => {
         e.preventDefault();
         btn.setPointerCapture(e.pointerId);
-        if (getMode() === "hold") {
+        if (idx !== 3 && getMode() === "hold") {
           state.holdingDir = dir;
           btn.classList.add("active-hold");
           sendDirection(dir, idx, "hold");
         } else {
-          sendDirection(dir, idx, "step");
+          sendDirection(dir, idx, getMode());
         }
       });
 
       const release = () => {
         if (state.holdingDir === dir) {
-          releaseHold();
+          freezeMotion();
         }
       };
       btn.addEventListener("pointerup", release);
       btn.addEventListener("pointercancel", release);
     });
 
-    // Keyboard shortcuts
     const keyMap = {
       ArrowLeft: ["base_left", 0],      KeyA: ["base_left", 0],
       ArrowRight: ["base_right", 0],    KeyD: ["base_right", 0],
       ArrowUp: ["shoulder_up", 1],      KeyW: ["shoulder_up", 1],
       ArrowDown: ["shoulder_down", 1],  KeyS: ["shoulder_down", 1],
-      KeyI: ["elbow_forward", 2],       KeyF: ["elbow_forward", 2],
-      KeyK: ["elbow_backward", 2],      KeyB: ["elbow_backward", 2],
-      KeyO: ["claw_open", 3],           KeyP: ["claw_close", 3], KeyC: ["claw_close", 3],
+      KeyI: ["elbow_up", 2],            KeyK: ["elbow_down", 2],
+      KeyO: ["claw_open", 3],           KeyP: ["claw_close", 3],
     };
 
     window.addEventListener("keydown", (e) => {
@@ -520,7 +495,7 @@
       const hit = keyMap[e.code];
       if (hit) {
         e.preventDefault();
-        if (getMode() === "hold") state.holdingDir = hit[0];
+        if (hit[1] !== 3 && getMode() === "hold") state.holdingDir = hit[0];
         sendDirection(hit[0], hit[1], getMode());
       }
     });
@@ -528,7 +503,7 @@
     window.addEventListener("keyup", (e) => {
       const hit = keyMap[e.code];
       if (hit && state.holdingDir === hit[0] && getMode() === "hold") {
-        releaseHold();
+        freezeMotion();
       }
     });
 

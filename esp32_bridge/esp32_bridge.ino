@@ -81,16 +81,17 @@ button.stop{background:#5a1220;border-color:#ff3b5c}
 <h2>ESP32 Wireless Servo Bridge</h2>
 <p>TCP stream port: <b>9000</b> &bull; Reply: <span id="reply">ready</span></p>
 <div class="card">
-  <div class="row"><label>Base</label><input type="range" min="30" max="150" value="90" oninput="s('B'+this.value)"></div>
-  <div class="row"><label>Shoulder</label><input type="range" min="35" max="145" value="90" oninput="s('S'+this.value)"></div>
-  <div class="row"><label>Elbow</label><input type="range" min="35" max="145" value="90" oninput="s('E'+this.value)"></div>
-  <div class="row"><label>Claw</label><input type="range" min="45" max="125" value="125" oninput="s('G'+this.value)"></div>
+  <div class="row"><label>Base</label><input type="range" min="0" max="170" value="70" oninput="s('B'+this.value)"></div>
+  <div class="row"><label>Shoulder</label><input type="range" min="90" max="150" value="100" oninput="s('U'+this.value)"></div>
+  <div class="row"><label>Elbow</label><input type="range" min="115" max="170" value="130" oninput="s('E'+this.value)"></div>
 </div>
 <div class="card row" style="flex-wrap:wrap">
-  <button onclick="s('H')">Home</button>
+  <button onclick="s('RETURN')">Return</button>
+  <button onclick="s('W')">Arm Up</button>
+  <button onclick="s('S')">Arm Down</button>
   <button onclick="s('C1')">Claw Open</button>
   <button onclick="s('C0')">Claw Close</button>
-  <button onclick="s('D1')">Pick &amp; Place Demo</button>
+  <button onclick="s('D1')">Demo</button>
   <button class="stop" onclick="s('STOP')">STOP</button>
 </div>
 <script>

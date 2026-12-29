@@ -1,10 +1,11 @@
-/* NeuroArm 4-DOF Beast Dashboard frontend */
+/* NeuroArm 4-DOF Beast Dashboard frontend (aligned with integrated STM32 HAL main.c) */
 (() => {
   const state = {
     servos: [],
     modes: [],
-    pose: [90, 90, 90, 90],
-    neutrals: [94, 94, 94, 94],
+    pose: [70, 100, 130, 45],
+    jawStop: 90,
+    jawMode: 0,
     connected: false,
     transport: "sim",
     lastLogId: 0,
@@ -12,7 +13,7 @@
     motion: null,
     mappings: [],
     dataset: null,
-    player: { state: "stopped", t: 0, duration: 0, speed: 1, loop: true },
+    player: { state: "stopped", t: 0, duration: 0, speed: 0.5, loop: true },
     draggingSlider: -1,
     canvasDrag: null,
     armHandles: {},
@@ -44,6 +45,10 @@
     view.scrollTop = view.scrollHeight;
   }
 
+  function getManualSpeed() {
+    return Number($("manualSpeed").value) || 55;
+  }
+
   // --------------------------------------------------------- Motor Deck UI
   function buildServoCards() {
     const wrap = $("servoCards");
@@ -52,15 +57,83 @@
       const card = document.createElement("div");
       card.className = "servo-card";
       card.style.borderLeftColor = s.color;
-      const decLbl = idx === 0 ? "\u27F2 Left (L)" : idx === 1 ? "\u25B2 Up (U)" : idx === 2 ? "\u25B2 Fwd (F)" : "\u25B6\u25C0 Close (C)";
-      const incLbl = idx === 0 ? "Right (R) \u27F3" : idx === 1 ? "\u25BC Down (D)" : idx === 2 ? "\u25BC Back (B)" : "\u25C0\u25B6 Open (O)";
-      const decDir = idx === 0 ? "base_left" : idx === 1 ? "shoulder_up" : idx === 2 ? "elbow_forward" : "claw_close";
-      const incDir = idx === 0 ? "base_right" : idx === 1 ? "shoulder_down" : idx === 2 ? "elbow_backward" : "claw_open";
+
+      if (idx === 3) {
+        // Dedicated reliable Claw / Jaw card (Open O / Stop 90 / Close K)
+        card.innerHTML = `
+          <div class="servo-top">
+            <div>
+              <span class="servo-title" style="color:${s.color}">${s.name}</span>
+              <span class="servo-pin">${s.pin} &bull; STOP: <b id="sJawStop">${state.jawStop}</b></span>
+            </div>
+            <span class="servo-readout" id="sRead3">${s.home >= 95 ? "OPEN" : "CLOSED"}</span>
+          </div>
+          <div class="servo-controls">
+            <input id="sRange3" type="range" min="${s.min}" max="${s.max}" value="${s.home}" style="accent-color:${s.color}">
+            <input id="sNum3" type="number" min="${s.min}" max="${s.max}" value="${s.home}">
+          </div>
+          <div class="servo-btns">
+            <button type="button" class="btn accent" id="sOpen3">&#9664;&#9654; OPEN (O)</button>
+            <button type="button" class="btn accent" id="sClose3">&#9654;&#9664; CLOSE (K)</button>
+            <button type="button" class="btn danger" id="sStop3">&#9632; Stop (${state.jawStop})</button>
+          </div>
+        `;
+        wrap.appendChild(card);
+
+        const range = card.querySelector("#sRange3");
+        const num = card.querySelector("#sNum3");
+
+        const actuateClaw = async (open) => {
+          state.lastManualAt[3] = Date.now();
+          const deg = open ? 135 : 45;
+          state.pose[3] = deg;
+          range.value = deg;
+          num.value = deg;
+          $("sRead3").textContent = open ? "OPEN" : "CLOSED";
+          drawArm();
+          await api("/api/action", { json: { action: open ? "claw_open" : "claw_close" } });
+        };
+
+        card.querySelector("#sOpen3").addEventListener("click", () => actuateClaw(true));
+        card.querySelector("#sClose3").addEventListener("click", () => actuateClaw(false));
+        card.querySelector("#sStop3").addEventListener("click", () => {
+          state.lastManualAt[3] = Date.now();
+          api("/api/action", { json: { action: "stop_3" } });
+        });
+        range.addEventListener("change", (e) => {
+          const val = Number(e.target.value);
+          if (state.jawMode === 1) {
+            state.lastManualAt[3] = Date.now();
+            state.pose[3] = val;
+            num.value = val;
+            $("sRead3").textContent = `${val}\u00B0`;
+            drawArm();
+            api("/api/servo", { json: { servo: 3, angle: val, speed: getManualSpeed() } });
+          } else {
+            actuateClaw(val >= 90);
+          }
+        });
+        num.addEventListener("change", (e) => {
+          const val = Math.max(s.min, Math.min(s.max, Number(e.target.value) || s.home));
+          range.value = val;
+          range.dispatchEvent(new Event("change"));
+        });
+        return;
+      }
+
+      // Positional joints: 0 = Base (Left=+15 / Right=-15), 1 = Shoulder (Up=-10 / Down=+10), 2 = Elbow (Up=-10 / Down=+10)
+      const negBtnLbl = idx === 0 ? "\u27F2 Left (+15\u00B0)" : "\u25B2 Up (-10\u00B0)";
+      const posBtnLbl = idx === 0 ? "Right (-15\u00B0) \u27F3" : "\u25BC Down (+10\u00B0)";
+      const negDir = idx === 0 ? "base_left" : idx === 1 ? "shoulder_up" : "elbow_up";
+      const posDir = idx === 0 ? "base_right" : idx === 1 ? "shoulder_down" : "elbow_down";
+      const stepDeg = idx === 0 ? 15 : 10;
+      const homeLbl = idx === 0 ? `Center (${s.home}\u00B0)` : `Return (${s.home}\u00B0)`;
+
       card.innerHTML = `
         <div class="servo-top">
           <div>
             <span class="servo-title" style="color:${s.color}">${s.name}</span>
-            <span class="servo-pin">${s.pin} &bull; STOP: <b id="sNeut${idx}">${state.neutrals[idx]}</b></span>
+            <span class="servo-pin">${s.pin} &bull; [${s.min}&deg;..${s.max}&deg;]</span>
           </div>
           <span class="servo-readout" id="sRead${idx}">${s.home}&deg;</span>
         </div>
@@ -69,10 +142,10 @@
           <input id="sNum${idx}" type="number" min="${s.min}" max="${s.max}" value="${s.home}">
         </div>
         <div class="servo-btns">
-          <button type="button" class="btn" id="sDec${idx}">${decLbl}</button>
-          <button type="button" class="btn" id="sHome${idx}">Reset (${s.home}&deg;)</button>
-          <button type="button" class="btn" id="sInc${idx}">${incLbl}</button>
-          <button type="button" class="btn danger" id="sStop${idx}">&#9632; Stop (94)</button>
+          <button type="button" class="btn" id="sNeg${idx}">${negBtnLbl}</button>
+          <button type="button" class="btn" id="sHome${idx}">${homeLbl}</button>
+          <button type="button" class="btn" id="sPos${idx}">${posBtnLbl}</button>
+          <button type="button" class="btn danger" id="sStop${idx}">&#9632; Stop</button>
         </div>
       `;
       wrap.appendChild(card);
@@ -92,38 +165,40 @@
         clearTimeout(timer);
         const fire = () =>
           api("/api/servo", {
-            json: { servo: idx, angle: clamped },
+            json: { servo: idx, angle: clamped, speed: getManualSpeed() },
           });
         if (immediate) fire();
-        else timer = setTimeout(fire, 120);
+        else timer = setTimeout(fire, 90);
       };
 
-      const sendPulseDir = async (dirName) => {
+      const sendStepDir = async (dirName) => {
         state.lastManualAt[idx] = Date.now();
         const res = await api("/api/direction", {
           json: {
             dir: dirName,
             mode: "step",
-            hold_ms: Number($("manualHold").value) || 120,
-            power: Number($("manualPower").value) || 100,
+            step: stepDeg,
+            speed: getManualSpeed(),
           },
         });
         if (res && Array.isArray(res.pose)) {
           state.pose = res.pose;
-          range.value = Math.round(state.pose[idx]);
-          num.value = Math.round(state.pose[idx]);
-          $(`sRead${idx}`).textContent = `${Math.round(state.pose[idx])}\u00B0`;
+          const v = Math.round(state.pose[idx]);
+          range.value = v;
+          num.value = v;
+          $(`sRead${idx}`).textContent = `${v}\u00B0`;
           drawArm();
         }
       };
 
       range.addEventListener("pointerdown", () => { state.draggingSlider = idx; });
       window.addEventListener("pointerup", () => { state.draggingSlider = -1; });
+      range.addEventListener("input", (e) => sendAngle(e.target.value, false));
       range.addEventListener("change", (e) => sendAngle(e.target.value, true));
       num.addEventListener("change", (e) => sendAngle(e.target.value, true));
 
-      card.querySelector(`#sDec${idx}`).addEventListener("click", () => sendPulseDir(decDir));
-      card.querySelector(`#sInc${idx}`).addEventListener("click", () => sendPulseDir(incDir));
+      card.querySelector(`#sNeg${idx}`).addEventListener("click", () => sendStepDir(negDir));
+      card.querySelector(`#sPos${idx}`).addEventListener("click", () => sendStepDir(posDir));
       card.querySelector(`#sHome${idx}`).addEventListener("click", () => sendAngle(s.home, true));
       card.querySelector(`#sStop${idx}`).addEventListener("click", () => {
         clearTimeout(timer);
@@ -137,14 +212,20 @@
     const now = Date.now();
     state.servos.forEach((s, idx) => {
       if (state.draggingSlider === idx) return;
-      if (now - (state.lastManualAt[idx] || 0) < 900) return;
+      if (now - (state.lastManualAt[idx] || 0) < 750) return;
       const v = Math.round(state.pose[idx] ?? s.home);
       const r = $(`sRange${idx}`);
       const n = $(`sNum${idx}`);
       const rd = $(`sRead${idx}`);
       if (r) r.value = v;
       if (n && document.activeElement !== n) n.value = v;
-      if (rd) rd.textContent = `${v}\u00B0`;
+      if (rd) {
+        if (idx === 3 && state.jawMode === 0) {
+          rd.textContent = v >= 95 ? "OPEN" : "CLOSED";
+        } else {
+          rd.textContent = `${v}\u00B0`;
+        }
+      }
     });
   }
 
@@ -195,7 +276,14 @@
     const chans = state.dataset.channels || [];
 
     state.servos.forEach((s, j) => {
-      const m = state.mappings[j] || { channel: 0, mode: "raw", min: s.min, max: s.max, invert: false, binary: false };
+      const m = state.mappings[j] || {
+        channel: 0,
+        mode: "raw",
+        min: s.signal_min ?? s.min,
+        max: s.signal_max ?? s.max,
+        invert: false,
+        binary: j === 3,
+      };
       const tr = document.createElement("tr");
       const chOpts = chans.map((c, i) => `<option value="${i}" ${i === m.channel ? "selected" : ""}>${i}: ${c}</option>`).join("");
       const modeOpts = state.modes.map((md) => `<option value="${md}" ${md === m.mode ? "selected" : ""}>${md}</option>`).join("");
@@ -214,7 +302,13 @@
 
   function collectMappings() {
     const out = state.servos.map((s, j) => ({
-      channel: 0, mode: "raw", min: s.min, max: s.max, invert: false, binary: false, ...(state.mappings[j] || {}),
+      channel: 0,
+      mode: "raw",
+      min: s.signal_min ?? s.min,
+      max: s.signal_max ?? s.max,
+      invert: false,
+      binary: j === 3,
+      ...(state.mappings[j] || {}),
     }));
     $("mapBody").querySelectorAll("[data-j]").forEach((el) => {
       const j = Number(el.dataset.j);
@@ -271,7 +365,6 @@
     const W = cv.width, H = cv.height;
     ctx.clearRect(0, 0, W, H);
 
-    // Subtle grid
     ctx.strokeStyle = "#13203a";
     ctx.lineWidth = 1;
     for (let x = 0; x < W; x += 35) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
@@ -279,20 +372,23 @@
 
     const [baseDeg, shDeg, elDeg, clawDeg] = state.pose;
 
-    // 1) Left side: Top-down Base Rotation Radar
-    const cx = 115, cy = 145, r = 68;
+    // 1) Left side: Base Rotation Radar (170 = Left, 70 = Center/Up, 0 = Right)
+    const cx = 115, cy = 152, r = 70;
     ctx.strokeStyle = "#243b66";
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.arc(cx, cy, r, Math.PI, 0, false);
     ctx.stroke();
 
-    const baseRad = Math.PI - (baseDeg * Math.PI) / 180;
-    const bx = cx + r * Math.cos(baseRad);
-    const by = cy - r * Math.sin(baseRad);
+    // Map baseDeg (0=Right -> 0 rad, 70=Center -> PI/2, 170=Left -> PI)
+    const baseVisRad = baseDeg <= 70
+      ? (baseDeg / 70.0) * (Math.PI / 2)
+      : (Math.PI / 2) + ((baseDeg - 70.0) / 100.0) * (Math.PI / 2);
+    const bx = cx + r * Math.cos(baseVisRad);
+    const by = cy - r * Math.sin(baseVisRad);
 
     ctx.strokeStyle = "#00e5ff";
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 4.5;
     ctx.beginPath();
     ctx.moveTo(cx, cy);
     ctx.lineTo(bx, by);
@@ -300,34 +396,34 @@
 
     ctx.fillStyle = "#00e5ff";
     ctx.beginPath();
-    ctx.arc(bx, by, 6, 0, Math.PI * 2);
+    ctx.arc(bx, by, 7, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = "#8ca2c4";
     ctx.font = "11px Segoe UI, sans-serif";
-    ctx.fillText(`BASE TOP-VIEW (${Math.round(baseDeg)}\u00B0)`, cx - 60, cy + 32);
+    ctx.fillText(`BASE D6: ${Math.round(baseDeg)}\u00B0 (L:170 C:70 R:0)`, cx - 82, cy + 32);
 
-    // 2) Right side: Side-view 2-link kinematic arm + animated gripper
-    const ox = 345, oy = 225;
-    const L1 = 82, L2 = 72;
+    // 2) Right side: Side-view 2-link kinematic arm (Shoulder 90=Up .. 150=Down, Elbow 120=Up .. 170=Straight)
+    const ox = 345, oy = 228;
+    const L1 = 84, L2 = 74;
 
-    // Pedestal
     ctx.fillStyle = "#1d2d4e";
     ctx.fillRect(ox - 34, oy, 68, 16);
     ctx.strokeStyle = "#00e5ff";
     ctx.strokeRect(ox - 34, oy, 68, 16);
 
-    // Shoulder angle: 90 deg = straight up
-    const a1 = ((180 - shDeg) * Math.PI) / 180;
+    // Shoulder: 90 deg = near vertical (82 deg from +X), 150 deg = forward/low (22 deg from +X)
+    const shNorm = Math.max(0, Math.min(1, (shDeg - 90) / 60));
+    const a1 = ((82 - shNorm * 60) * Math.PI) / 180;
     const j1x = ox + L1 * Math.cos(a1);
     const j1y = oy - L1 * Math.sin(a1);
 
-    // Elbow relative bend
-    const a2 = a1 - ((elDeg - 90) * Math.PI) / 180;
+    // Elbow: 120 deg = bent upward (+35 deg), 170 deg = straight in line with upper arm (0 deg)
+    const elNorm = Math.max(0, Math.min(1, (elDeg - 120) / 50));
+    const a2 = a1 + ((35 * (1 - elNorm) - 10 * elNorm) * Math.PI) / 180;
     const j2x = j1x + L2 * Math.cos(a2);
     const j2y = j1y - L2 * Math.sin(a2);
 
-    // Upper arm (Shoulder)
     ctx.strokeStyle = "#ff2bd6";
     ctx.lineWidth = 7;
     ctx.lineCap = "round";
@@ -336,7 +432,6 @@
     ctx.lineTo(j1x, j1y);
     ctx.stroke();
 
-    // Forearm (Elbow)
     ctx.strokeStyle = "#ffd400";
     ctx.lineWidth = 6;
     ctx.beginPath();
@@ -344,8 +439,8 @@
     ctx.lineTo(j2x, j2y);
     ctx.stroke();
 
-    // Claw jaws (0 = closed, 180 = wide open)
-    const spread = 0.08 + (clawDeg / 180) * 0.62;
+    const cNorm = Math.max(0, Math.min(1, (clawDeg - 45) / 90));
+    const spread = 0.09 + cNorm * 0.50;
     const jawLen = 26;
     ctx.strokeStyle = "#39ff88";
     ctx.lineWidth = 4;
@@ -356,7 +451,6 @@
       ctx.stroke();
     });
 
-    // Joints (clickable/draggable handles on #armCanvas)
     [[bx, by, "#00e5ff"], [j1x, j1y, "#ff2bd6"], [j2x, j2y, "#ffd400"]].forEach(([x, y, col]) => {
       ctx.fillStyle = col;
       ctx.beginPath();
@@ -375,8 +469,8 @@
 
     ctx.fillStyle = "#8ca2c4";
     ctx.fillText(
-      `DRAG JOINTS  |  S:${Math.round(shDeg)}\u00B0  E:${Math.round(elDeg)}\u00B0  CLAW:${Math.round(clawDeg)}\u00B0`,
-      235,
+      `SH D5:${Math.round(shDeg)}\u00B0  |  EL D9:${Math.round(elDeg)}\u00B0  |  CLAW D10:${clawDeg >= 95 ? "OPEN" : "CLOSED"}`,
+      220,
       24
     );
   }
@@ -392,9 +486,13 @@
     };
 
     const baseAngleFromPoint = (p) => {
-      const h0 = state.armHandles[0] || { cx: 115, cy: 145 };
+      const h0 = state.armHandles[0] || { cx: 115, cy: 152 };
       const rad = Math.atan2(Math.max(4, h0.cy - p.y), p.x - h0.cx);
-      return 180 - (rad * 180) / Math.PI;
+      // rad=0 -> 0 deg (Right), rad=PI/2 -> 70 deg (Center), rad=PI -> 170 deg (Left)
+      if (rad <= Math.PI / 2) {
+        return (rad / (Math.PI / 2)) * 70.0;
+      }
+      return 70.0 + ((rad - Math.PI / 2) / (Math.PI / 2)) * 100.0;
     };
 
     const applyCanvasAngle = (idx, rawDeg, forceSend) => {
@@ -406,22 +504,28 @@
       const r = $(`sRange${idx}`), n = $(`sNum${idx}`), rd = $(`sRead${idx}`);
       if (r) r.value = target;
       if (n) n.value = target;
-      if (rd) rd.textContent = `${target}\u00B0`;
+      if (rd) rd.textContent = idx === 3 && state.jawMode === 0 ? (target >= 95 ? "OPEN" : "CLOSED") : `${target}\u00B0`;
       drawArm();
 
       const dg = state.canvasDrag;
       const now = Date.now();
-      if (forceSend || (dg && target !== dg.lastSent && now - dg.lastSentAt >= 320)) {
+      if (forceSend || (dg && target !== dg.lastSent && now - dg.lastSentAt >= 180)) {
         if (dg) { dg.lastSent = target; dg.lastSentAt = now; }
-        api("/api/servo", { json: { servo: idx, angle: target } });
+        if (idx === 3 && state.jawMode === 0) {
+          if (forceSend) {
+            api("/api/action", { json: { action: target >= 95 ? "claw_open" : "claw_close" } });
+          }
+        } else {
+          api("/api/servo", { json: { servo: idx, angle: target, speed: getManualSpeed() } });
+        }
       }
     };
 
     cv.addEventListener("pointerdown", (e) => {
       const p = coords(e);
       let idx = -1;
-      if (p.x < 225) {
-        idx = 0; // Entire left side of canvas controls Basement circular Left/Right!
+      if (p.x < 220) {
+        idx = 0;
       } else {
         let bestDist = 55;
         [1, 2, 3].forEach((k) => {
@@ -453,9 +557,9 @@
       if (dg.idx === 0) {
         applyCanvasAngle(0, baseAngleFromPoint(p), false);
       } else if (dg.idx === 3) {
-        applyCanvasAngle(3, dg.startAng + (p.x - dg.startX) * 0.35, false);
+        applyCanvasAngle(3, dg.startAng + (p.x - dg.startX) * 0.6, false);
       } else {
-        applyCanvasAngle(dg.idx, dg.startAng + (p.y - dg.startY) * 0.35, false);
+        applyCanvasAngle(dg.idx, dg.startAng + (p.y - dg.startY) * 0.45, false);
       }
     });
 
@@ -557,25 +661,28 @@
         const amb = $("activeMotorBadge");
         if (amb) {
           amb.textContent = s.player.single_motor
-            ? `1-MOTOR: ${(s.player.active_motor_name || "SAFE").toUpperCase()}`
-            : "4-MOTOR MULTI";
+            ? `1-BY-1 SLOW: ${(s.player.active_motor_name || "READY").toUpperCase()}`
+            : `4-AXIS SLOW (V${s.player.stream_speed}%)`;
+        }
+        if (typeof s.player.jaw_stop === "number") {
+          state.jawStop = s.player.jaw_stop;
+          $("mainTrimVal").textContent = state.jawStop;
+          const jsEl = $("sJawStop");
+          if (jsEl) jsEl.textContent = state.jawStop;
+          const stBtn = $("sStop3");
+          if (stBtn) stBtn.innerHTML = `&#9632; Stop (${state.jawStop})`;
+        }
+        if (typeof s.player.jaw_mode === "number" && state.jawMode !== s.player.jaw_mode) {
+          state.jawMode = s.player.jaw_mode;
+          $("jawModeSelect").value = String(state.jawMode);
         }
         state.servos.forEach((sv, idx) => {
           const card = $(`sRange${idx}`)?.closest(".servo-card");
           if (card) {
-            const isAct = s.player.single_motor && idx === s.player.active_motor;
+            const isAct = s.player.state === "playing" && idx === s.player.active_motor;
             card.style.boxShadow = isAct ? `0 0 12px ${sv.color}44` : "none";
           }
         });
-        if (Array.isArray(s.player.neutrals)) {
-          state.neutrals = s.player.neutrals;
-          const tv = $("mainTrimVal");
-          if (tv) tv.textContent = state.neutrals[0];
-          state.neutrals.forEach((nv, i) => {
-            const el = $(`sNeut${i}`);
-            if (el) el.textContent = nv;
-          });
-        }
         drawRawScope();
         drawMotionScope();
       }
@@ -593,12 +700,16 @@
     state.servos = cfg.servos;
     state.modes = cfg.modes;
     state.pose = [...cfg.home];
-    if (Array.isArray(cfg.neutrals)) state.neutrals = [...cfg.neutrals];
-    $("manualPower").value = cfg.pulse_power || 100;
-    $("manualPowerVal").textContent = `${$("manualPower").value}%`;
-    $("manualHold").value = cfg.hold_ms || 120;
-    $("manualHoldVal").textContent = `${$("manualHold").value} ms`;
-    $("mainTrimVal").textContent = state.neutrals[0];
+    state.jawStop = cfg.jaw_stop ?? 90;
+    state.jawMode = cfg.jaw_mode ?? 0;
+
+    $("manualSpeed").value = cfg.manual_speed ?? 55;
+    $("manualSpeedVal").textContent = `${$("manualSpeed").value}%`;
+    $("brainSpeed").value = cfg.stream_speed ?? 30;
+    $("brainSpeedVal").textContent = `${$("brainSpeed").value}% (Slow)`;
+    $("mainTrimVal").textContent = state.jawStop;
+    $("jawModeSelect").value = String(state.jawMode);
+    if (cfg.playback_speed) $("playSpeed").value = String(cfg.playback_speed);
 
     buildServoCards();
     drawArm();
@@ -621,29 +732,40 @@
     $("btnEStop").addEventListener("click", () => api("/api/action", { json: { action: "estop" } }));
 
     document.querySelectorAll("[data-action]").forEach((btn) => {
-      btn.addEventListener("click", () => api("/api/action", { json: { action: btn.dataset.action } }));
+      btn.addEventListener("click", async () => {
+        const res = await api("/api/action", { json: { action: btn.dataset.action } });
+        if (res && Array.isArray(res.pose)) {
+          state.pose = res.pose;
+          syncServoReadouts();
+          drawArm();
+        }
+      });
     });
 
-    $("manualPower").addEventListener("input", (e) => {
-      const pp = Number(e.target.value);
-      $("manualPowerVal").textContent = `${pp}%`;
-      api("/api/player", { json: { cmd: "config", pulse_power: pp } });
+    $("manualSpeed").addEventListener("input", (e) => {
+      $("manualSpeedVal").textContent = `${e.target.value}%`;
     });
-    $("manualHold").addEventListener("input", (e) => {
-      const hm = Number(e.target.value);
-      $("manualHoldVal").textContent = `${hm} ms`;
-      api("/api/player", { json: { cmd: "config", hold_ms: hm } });
+
+    $("brainSpeed").addEventListener("input", (e) => {
+      const sp = Number(e.target.value);
+      $("brainSpeedVal").textContent = `${sp}%${sp <= 40 ? " (Slow)" : ""}`;
+      api("/api/player", { json: { cmd: "config", stream_speed: sp } });
     });
+
+    $("jawModeSelect").addEventListener("change", async (e) => {
+      const jm = Number(e.target.value);
+      state.jawMode = jm;
+      await api("/api/neutral", { json: { jaw_mode: jm } });
+    });
+
     const nudgeTrim = async (delta) => {
-      const next = Math.max(75, Math.min(115, state.neutrals[0] + delta));
+      const next = Math.max(75, Math.min(110, state.jawStop + delta));
       const res = await api("/api/neutral", { json: { stop_val: next } });
-      if (res && Array.isArray(res.neutrals)) {
-        state.neutrals = res.neutrals;
-        $("mainTrimVal").textContent = state.neutrals[0];
-        state.neutrals.forEach((nv, i) => {
-          const el = $(`sNeut${i}`);
-          if (el) el.textContent = nv;
-        });
+      if (res && typeof res.jaw_stop === "number") {
+        state.jawStop = res.jaw_stop;
+        $("mainTrimVal").textContent = state.jawStop;
+        const jsEl = $("sJawStop");
+        if (jsEl) jsEl.textContent = state.jawStop;
       }
     };
     $("mainTrimDec").addEventListener("click", () => nudgeTrim(-1));

@@ -263,7 +263,7 @@ class ArmLink:
         if self._pose_latest is None or self._pose_latest == self._pose_sent:
             return
         b, s, e, c = self._pose_latest
-        if self.send(f"A{b},{s},{e},{c}", quiet=True):
+        if self.send(f"P{b},{s},{e},{c}", quiet=True):
             self._pose_sent = list(self._pose_latest)
             self._last_stream = now
 
@@ -299,11 +299,13 @@ class ArmLink:
             self.rx_err += 1
             self.pending = max(0, self.pending - 1)
             self._log("< ERR", "err")
-        elif line.startswith("P"):
+        elif line.startswith("P") and len(line) > 1 and (line[1].isdigit() or line[1] == "-"):
             try:
-                self.reported = [int(v) for v in line[1:].split(",")]
+                vals = [int(v) for v in line[1:].split(",")[:4]]
+                if len(vals) == 4:
+                    self.reported = vals
             except ValueError:
-                pass
+                self._log(f"< {line}", "rx")
         else:
             self._log(f"< {line}", "rx")
 

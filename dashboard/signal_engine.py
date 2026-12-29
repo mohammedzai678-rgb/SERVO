@@ -95,7 +95,9 @@ def _mk(name, kind, chans, arrays, fs, fs_known=True, info=None, suggested=None)
 
 def _m(ch, mode="raw", invert=False, binary=False, servo=0):
     s = SERVOS[servo]
-    return {"channel": int(ch), "mode": mode, "invert": bool(invert), "binary": bool(binary), "min": s["min"], "max": s["max"]}
+    lo = s.get("signal_min", s["min"])
+    hi = s.get("signal_max", s["max"])
+    return {"channel": int(ch), "mode": mode, "invert": bool(invert), "binary": bool(binary), "min": lo, "max": hi}
 
 
 # ============================================================================
@@ -655,13 +657,40 @@ def auto_map(ds: Dataset) -> list:
         return out
     n = len(ds.channels)
     fs0 = ds.fs[0]
-    eeg_like = 100 <= fs0 <= 5000 and ds.duration >= 4 and len(ds.data[0]) >= 400
+    eeg_like = 80 <= fs0 <= 5000 and ds.duration >= 3 and len(ds.data[0]) >= 250
+
+    # Rank channels by dynamic activity (std / IQR) so dead/flat columns aren't picked
+    scores = []
+    for i, arr in enumerate(ds.data):
+        if len(arr) < 4:
+            scores.append((0.0, i))
+            continue
+        q75, q25 = np.percentile(arr, [75, 25])
+        spread = float(q75 - q25) or float(np.std(arr))
+        scores.append((spread, i))
+    active_chs = [i for _, i in sorted(scores, key=lambda t: (-t[0], t[1]))] or [0]
+
     if eeg_like:
+        # Distinct brain bands + staggered inversion so Base, Shoulder, Elbow & Claw
+        # explore ALL physical directions independently without mirroring each other.
         modes = ["alpha", "beta", "theta", "focus"]
-        return [_m(j % n, modes[j], binary=(j == 3), servo=j) for j in range(4)]
+        inverts = [False, False, True, False]
+        return [
+            _m(active_chs[j % len(active_chs)], modes[j], invert=inverts[j], binary=(j == 3), servo=j)
+            for j in range(4)
+        ]
     if n == 1:
-        return [_m(0, "raw", servo=0), _m(0, "raw", invert=True, servo=1), _m(0, "envelope", servo=2), _m(0, "raw", binary=True, servo=3)]
-    return [_m(j % n, "raw", binary=(j == 3), servo=j) for j in range(4)]
+        return [
+            _m(0, "raw", invert=False, servo=0),
+            _m(0, "envelope", invert=False, servo=1),
+            _m(0, "raw", invert=True, servo=2),
+            _m(0, "envelope", binary=True, servo=3),
+        ]
+    inverts = [False, False, True, False]
+    return [
+        _m(active_chs[j % len(active_chs)], "raw" if j != 1 else "envelope", invert=inverts[j], binary=(j == 3), servo=j)
+        for j in range(4)
+    ]
 
 
 def set_fs(ds: Dataset, fs: float):
@@ -749,9 +778,9 @@ def _feature(ds, ch, mode, t, dt, cache):
     return _sample_raw(x, fs, t, dt)
 
 
-def _robust_norm(v):
+def _robust_norm(v, p_lo=4, p_hi=96):
     v = np.nan_to_num(v.astype(np.float64))
-    lo, hi = np.percentile(v, [5, 95])
+    lo, hi = np.percentile(v, [p_lo, p_hi])
     if hi - lo < 1e-12:
         lo, hi = v.min(), v.max()
         if hi - lo < 1e-12:
@@ -760,27 +789,38 @@ def _robust_norm(v):
 
 
 def _smooth(v, s):
-    if s <= 0 or len(v) < 2:
+    if s <= 0 or len(v) < 3:
         return v
-    from scipy.signal import lfilter
-    s = min(float(s), 0.98)
-    y, _ = lfilter([1 - s], [1, -s], v, zi=[s * v[0]])
+    from scipy.signal import filtfilt, lfilter
+    s = min(float(s), 0.985)
+    b, a = [1.0 - s], [1.0, -s]
+    if len(v) > 12:
+        # Zero-phase forward-backward smoothing preserves full peaks without phase lag
+        return filtfilt(b, a, v, method="gust")
+    y, _ = lfilter(b, a, v, zi=[s * v[0]])
     return y
 
 
-def _hysteresis(v, lo=0.4, hi=0.6):
+def _hysteresis(v, dt=0.05, lo=0.38, hi=0.62, min_hold_s=1.8):
+    """Clean debounced binary state for the Claw so it never chatters rapidly."""
     out = np.empty_like(v)
     state = 1.0 if v[0] >= 0.5 else 0.0
+    min_frames = max(1, int(round(min_hold_s / max(dt, 1e-3))))
+    since_flip = min_frames
     for i, x in enumerate(v):
-        if state == 0.0 and x > hi:
-            state = 1.0
-        elif state == 1.0 and x < lo:
-            state = 0.0
+        since_flip += 1
+        if since_flip >= min_frames:
+            if state == 0.0 and x > hi:
+                state = 1.0
+                since_flip = 0
+            elif state == 1.0 and x < lo:
+                state = 0.0
+                since_flip = 0
         out[i] = state
     return out
 
 
-def compute_motion(ds: Dataset, mappings: list, smoothing: float = 0.6) -> Motion:
+def compute_motion(ds: Dataset, mappings: list, smoothing: float = 0.72) -> Motion:
     dur = max(ds.duration, MIN_DT * 2)
     dt = max(MIN_DT, dur / MAX_FRAMES)
     n = max(2, int(math.ceil(dur / dt)))
@@ -792,10 +832,15 @@ def compute_motion(ds: Dataset, mappings: list, smoothing: float = 0.6) -> Motio
         m = mappings[j] if j < len(mappings) else _m(0, servo=j)
         ch = int(min(max(0, int(m.get("channel", 0))), len(ds.channels) - 1))
         mode = m.get("mode", "raw") if m.get("mode") in MODES else "raw"
-        v = _robust_norm(_feature(ds, ch, mode, t, dt, cache))
-        v = _smooth(v, smoothing)
+        raw_feat = _feature(ds, ch, mode, t, dt, cache)
+        # Smooth FIRST so high-frequency EEG jitter becomes slow macro-waves,
+        # THEN normalize so the smoothed trajectory spans the FULL 0..1 range
+        # across all physical directions (Left/Right, Up/Down, Open/Close)!
+        eff_smooth = max(float(smoothing), 0.70 if mode in ("raw",) and ds.fs[ch] >= 50 else float(smoothing))
+        sm_feat = _smooth(raw_feat, eff_smooth)
+        v = _robust_norm(sm_feat)
         if m.get("binary"):
-            v = _hysteresis(v)
+            v = _hysteresis(v, dt=dt)
         if m.get("invert"):
             v = 1.0 - v
         lim = SERVOS[j]
@@ -835,19 +880,27 @@ def motion_preview(m: Motion, max_points=1000):
 # ============================================================================
 # Synthetic EEG for demos / tests
 # ============================================================================
-def make_demo_eeg(seconds=60, fs=250, n_ch=8, seed=1):
+def make_demo_eeg(seconds=36, fs=250, n_ch=8, seed=1):
+    """Generate realistic multi-phase 8-ch EEG with distinct slow alpha/beta/theta/focus
+    episodes so Base (Left/Center/Right), Shoulder (Up/Down), Elbow (Up/Down), and
+    Claw (Open/Close) sweep cleanly through ALL directions."""
     rng = np.random.default_rng(seed)
     t = np.arange(int(seconds * fs)) / fs
+    dur = max(float(seconds), 1.0)
+    u = t / dur
     chans, data = [], []
     names = ["Fp1", "Fp2", "C3", "C4", "P3", "P4", "O1", "O2", "F7", "F8", "T3", "T4"]
     for c in range(n_ch):
-        alpha_env = 0.5 + 0.5 * np.sin(2 * np.pi * t / (12 + 3 * c) + c)          # slow alpha waxing/waning
-        beta_env = 0.5 + 0.5 * np.sin(2 * np.pi * t / (17 + 2 * c) + 2 * c) ** 3
-        theta_env = 0.5 + 0.5 * np.cos(2 * np.pi * t / (9 + c))
-        sig = (30 * alpha_env * np.sin(2 * np.pi * 10 * t + rng.uniform(0, 6))
-               + 12 * beta_env * np.sin(2 * np.pi * 20 * t + rng.uniform(0, 6))
-               + 20 * theta_env * np.sin(2 * np.pi * 6 * t + rng.uniform(0, 6))
-               + 8 * rng.standard_normal(len(t)))
+        # Distinct slow envelopes across channels so all 4 mapped axes move independently
+        alpha_env = np.clip(0.5 + 0.48 * np.sin(2 * np.pi * (2.0 * u) + c * 1.1), 0.04, 1.0)
+        beta_env = np.clip(0.5 + 0.48 * np.cos(2 * np.pi * (2.5 * u) + c * 0.9), 0.04, 1.0)
+        theta_env = np.clip(0.5 + 0.48 * np.sin(2 * np.pi * (1.5 * u) + c * 1.7 + 0.8), 0.04, 1.0)
+        sig = (
+            38.0 * alpha_env * np.sin(2 * np.pi * 10.2 * t + rng.uniform(0, 6))
+            + 26.0 * beta_env * np.sin(2 * np.pi * 21.0 * t + rng.uniform(0, 6))
+            + 30.0 * theta_env * np.sin(2 * np.pi * 5.8 * t + rng.uniform(0, 6))
+            + 4.5 * rng.standard_normal(len(t))
+        )
         data.append(sig)
         chans.append(names[c % len(names)])
     return t, chans, data

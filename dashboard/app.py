@@ -24,17 +24,17 @@ from flask import Flask, jsonify, request, send_from_directory
 from config import (
     CLAW_CLOSED,
     CLAW_OPEN,
-    DEFAULT_HOLD_MS,
     DEFAULT_MANUAL_SPEED,
-    DEFAULT_PULSE_POWER,
+    DEFAULT_PLAYBACK_TIMELINE_SPEED,
     DEFAULT_STREAM_SPEED,
     HOME_POSE,
+    JAW_PULSE_MS_DEFAULT,
+    JAW_STOP_DEFAULT,
+    JAW_STOP_MAX,
+    JAW_STOP_MIN,
     MAX_UPLOAD_MB,
-    SERVO_STOP_DEFAULT,
-    SERVO_STOP_MAX,
-    SERVO_STOP_MIN,
+    RETURN_POSE,
     SERVOS,
-    compute_pulse_val,
 )
 from player import Player
 from serial_link import ArmLink
@@ -90,11 +90,11 @@ class _Workspace:
         self.lock = threading.Lock()
         self.dataset = None
         self.mappings = []
-        self.smoothing = 0.6
+        self.smoothing = 0.72
         self.manual_speed = DEFAULT_MANUAL_SPEED
-        self.hold_ms = DEFAULT_HOLD_MS
-        self.pulse_power = DEFAULT_PULSE_POWER
-        self.neutrals = [SERVO_STOP_DEFAULT] * len(SERVOS)
+        self.jaw_stop = JAW_STOP_DEFAULT
+        self.jaw_mode = 0        # 0 = 360 timed (default), 1 = 180 positional
+        self.jaw_pulse_ms = JAW_PULSE_MS_DEFAULT
         self._last_sent_speed = None
 
 
@@ -106,13 +106,12 @@ def _clamp_angle(idx: int, val: float) -> int:
     return int(round(max(s["min"], min(s["max"], float(val)))))
 
 
-def _clamp_neutral(val: float) -> int:
-    return int(max(SERVO_STOP_MIN, min(SERVO_STOP_MAX, round(float(val)))))
-
-
-def _ensure_manual_speed(speed: int):
-    speed = max(2, min(30, int(speed)))
-    ws.manual_speed = speed
+def _send_speed_scale(pct: int):
+    pct = max(10, min(200, int(pct)))
+    player._last_sent_v = None
+    if link.connected and ws._last_sent_speed != pct:
+        link.send(f"V{pct}", quiet=True)
+        ws._last_sent_speed = pct
 
 
 def _activate_dataset(ds, autoplay: bool = True, smoothing: float | None = None):
@@ -167,14 +166,15 @@ def api_config():
         "servos": SERVOS,
         "modes": MODES,
         "home": HOME_POSE,
+        "return_pose": RETURN_POSE,
         "claw_open": CLAW_OPEN,
         "claw_closed": CLAW_CLOSED,
         "manual_speed": ws.manual_speed,
         "stream_speed": player.stream_speed,
-        "neutral_stop": SERVO_STOP_DEFAULT,
-        "neutrals": list(ws.neutrals),
-        "hold_ms": ws.hold_ms,
-        "pulse_power": ws.pulse_power,
+        "playback_speed": DEFAULT_PLAYBACK_TIMELINE_SPEED,
+        "jaw_stop": ws.jaw_stop,
+        "jaw_mode": ws.jaw_mode,
+        "jaw_pulse_ms": ws.jaw_pulse_ms,
         "sample_files": sample_files,
     })
 
@@ -190,6 +190,8 @@ def api_connect():
     port = (body.get("port") or "").strip() or None
     ws._last_sent_speed = None
     ok = link.connect(port)
+    if ok and link.reported and len(link.reported) == 4:
+        player.set_manual_pose([_clamp_angle(i, link.reported[i]) for i in range(4)])
     return jsonify({"ok": ok, "link": link.status()})
 
 
@@ -204,10 +206,6 @@ def api_disconnect():
 @app.get("/api/status")
 def api_status():
     since_id = int(request.args.get("since", 0) or 0)
-    # If idle and board reported fresh hardware angles (e.g. after hold-stop), sync pose
-    if player.state != "playing" and link.reported and len(link.reported) == 4:
-        # Keep pose within clamped bounds
-        pass
     return jsonify({
         "link": link.status(),
         "player": player.status(),
@@ -219,40 +217,47 @@ def api_status():
 
 @app.post("/api/neutral")
 def api_neutral():
+    """Adjust 360-deg Jaw neutral stop angle (75..110, default 90), jaw mode (JM0/JM1), or pulse duration."""
     body = request.get_json(silent=True) or {}
-    if "stop_val" not in body:
-        return jsonify({"ok": False, "error": "Missing stop_val"}), 400
-    val = _clamp_neutral(body["stop_val"])
-    if "servo" in body and body["servo"] is not None and int(body["servo"]) in (0, 1, 2, 3):
-        idx = int(body["servo"])
-        ws.neutrals[idx] = val
-        player.neutrals[idx] = val
-        link.send(f"N{idx},{val}")
-    else:
-        for i in range(4):
-            ws.neutrals[i] = val
-            player.neutrals[i] = val
-            link.send(f"N{i},{val}")
-    return jsonify({"ok": True, "neutrals": list(ws.neutrals), "stop_val": val})
+    if "stop_val" in body:
+        val = int(max(JAW_STOP_MIN, min(JAW_STOP_MAX, round(float(body["stop_val"])))))
+        ws.jaw_stop = val
+        player.jaw_stop = val
+        link.send(f"N{val}")
+    if "jaw_mode" in body:
+        jm = 1 if int(body["jaw_mode"]) == 1 else 0
+        ws.jaw_mode = jm
+        player.jaw_mode = jm
+        link.send(f"JM{jm}")
+    if "jaw_pulse_ms" in body:
+        ms = int(max(150, min(1500, int(body["jaw_pulse_ms"]))))
+        ws.jaw_pulse_ms = ms
+        player.jaw_pulse_ms = ms
+        link.send(f"JT{ms}")
+    return jsonify({
+        "ok": True,
+        "jaw_stop": ws.jaw_stop,
+        "jaw_mode": ws.jaw_mode,
+        "jaw_pulse_ms": ws.jaw_pulse_ms,
+    })
 
 
-# Map directional names -> (servo_idx, delta_sign)
-# Continuous-rotation servos around SERVO_STOP = 94:
-#   Base     : left = -1 (L, 70), right = +1 (R, 110)
-#   Shoulder : up = -1 (U, 70), down = +1 (D, 110)
-#   Elbow    : up/forward = -1 (F, 70), down/backward = +1 (B, 110)
-#   Claw     : close = -1 (C, 70), open = +1 (O, 110)
+# Physical direction mapping matching Core/Src/main.c:
+#   Base     (D6)  : Left = +1 (toward 170 deg), Right = -1 (toward 0 deg), Center = 70 deg
+#   Shoulder (D5)  : Up   = -1 (toward 90 deg),  Down  = +1 (toward 150 deg)
+#   Elbow    (D9)  : Up   = -1 (toward 120 deg), Down/Straight = +1 (toward 170 deg)
+#   Claw/Jaw (D10) : Open = C1 / JO (135),       Close = C0 / JC (45)
 _DIR_MAP = {
-    "base_left":      (0, -1),
-    "base_right":     (0, +1),
+    "base_left":      (0, +1),
+    "base_right":     (0, -1),
     "shoulder_up":    (1, -1),
     "shoulder_down":  (1, +1),
     "elbow_up":       (2, -1),
     "elbow_forward":  (2, -1),
     "elbow_down":     (2, +1),
     "elbow_backward": (2, +1),
-    "claw_close":     (3, -1),
     "claw_open":      (3, +1),
+    "claw_close":     (3, -1),
 }
 
 
@@ -260,40 +265,66 @@ _DIR_MAP = {
 def api_direction():
     body = request.get_json(silent=True) or {}
     d = (body.get("dir") or "").strip().lower()
-    mode = (body.get("mode") or "step").strip().lower()   # step (smooth pulse) | hold (glide+KR)
-    hold_ms = max(40, min(600, int(body.get("hold_ms", ws.hold_ms))))
-    power = max(30, min(100, int(body.get("power", ws.pulse_power))))
+    mode = (body.get("mode") or "step").strip().lower()   # step | hold | preset
+    step = max(2, min(45, int(body.get("step", 10))))
+    speed = max(10, min(150, int(body.get("speed", ws.manual_speed))))
     invert = bool(body.get("invert", False))
-    ws.hold_ms = hold_ms
-    ws.pulse_power = power
-    player.hold_ms = hold_ms
-    player.pulse_power = power
+    ws.manual_speed = speed
 
-    if d == "release":
-        # Smoothly ramp current holding motor back down to SERVO_STOP (94)
-        link.clear_queue()
-        link.send("KR")
-        return jsonify({"ok": True, "cmd": "KR", "pose": player.pose})
-
-    if d in ("hold_stop", "freeze", "stop"):
+    if d in ("release", "hold_stop", "freeze", "stop"):
         player.pause()
         link.clear_queue()
-        link.send("S")
-        return jsonify({"ok": True, "cmd": "S", "pose": player.pose})
+        link.send("STOP")
+        link.send("?", quiet=True)
+        time.sleep(0.03)
+        if link.reported and len(link.reported) == 4:
+            player.set_manual_pose([_clamp_angle(i, link.reported[i]) for i in range(4)])
+        return jsonify({"ok": True, "cmd": "STOP", "pose": [round(a, 1) for a in player.pose]})
 
     if d == "estop":
         player.stop()
         link.clear_queue()
         link.send("!", quiet=True)
-        link.send("S")
-        return jsonify({"ok": True, "cmd": "!", "pose": player.pose})
+        link.send("STOP")
+        return jsonify({"ok": True, "cmd": "!", "pose": [round(a, 1) for a in player.pose]})
 
-    if d == "home":
+    if d in ("return", "home"):
         player.stop()
         link.clear_queue()
-        player.set_manual_pose(HOME_POSE)
-        link.send("H")
-        return jsonify({"ok": True, "cmd": "H", "pose": player.pose})
+        _send_speed_scale(speed)
+        if d == "home":
+            player.set_manual_pose([70, 150, 170, CLAW_CLOSED])
+            link.send("HOME")
+            sent = "HOME"
+        else:
+            player.set_manual_pose(RETURN_POSE)
+            link.send("RETURN")
+            sent = "RETURN"
+        return jsonify({"ok": True, "cmd": sent, "pose": [round(a, 1) for a in player.pose]})
+
+    if d == "base_center":
+        player.pause()
+        link.clear_queue()
+        _send_speed_scale(speed)
+        player.set_manual_motor(0, 70)
+        link.send("C")
+        return jsonify({"ok": True, "servo": 0, "target": 70, "cmd": "C", "pose": [round(a, 1) for a in player.pose]})
+
+    if d == "arm_up":
+        player.pause()
+        link.clear_queue()
+        _send_speed_scale(speed)
+        player.set_manual_pose([player.pose[0], 90, 120, CLAW_CLOSED])
+        link.send("W")
+        return jsonify({"ok": True, "cmd": "W", "pose": [round(a, 1) for a in player.pose]})
+
+    if d == "arm_down":
+        player.pause()
+        link.clear_queue()
+        _send_speed_scale(speed)
+        player.set_manual_pose([player.pose[0], 150, 170, CLAW_OPEN])
+        link.send("S")
+        return jsonify({"ok": True, "cmd": "S", "pose": [round(a, 1) for a in player.pose]})
 
     if d not in _DIR_MAP:
         return jsonify({"ok": False, "error": f"Unknown direction '{d}'"}), 400
@@ -304,34 +335,50 @@ def api_direction():
 
     player.pause()
     link.clear_queue()
+    ws._last_sent_speed = None
+    _send_speed_scale(speed)
+
+    # Claw / Jaw: always force-actuate Open (JO / C1) or Close (JC / C0) reliably!
+    if idx == 3:
+        want_open = sign > 0
+        target = CLAW_OPEN if want_open else CLAW_CLOSED
+        player.set_manual_motor(3, target)
+        if ws.jaw_mode == 1:
+            sent_cmd = f"G{target}"
+        else:
+            dur = int(body.get("jaw_ms", ws.jaw_pulse_ms))
+            sent_cmd = f"JO,{dur}" if want_open else f"JC,{dur}"
+        link.send(sent_cmd)
+        return jsonify({
+            "ok": True,
+            "servo": 3,
+            "target": target,
+            "cmd": sent_cmd,
+            "pose": [round(a, 1) for a in player.pose],
+        })
 
     s_cfg = SERVOS[idx]
-    neutral = ws.neutrals[idx]
-    val = compute_pulse_val(idx, sign, neutral, power)
-
+    cur = float(player.pose[idx])
     if mode == "hold":
-        sent_cmd = f"K{idx},{val}"
-        link.send(sent_cmd)
-    else:
-        # Smooth MoveSingle ramp-hold-ramp: 30x10ms up -> hold_ms -> 30x10ms down -> 94
-        if neutral == SERVO_STOP_DEFAULT and power == 100 and hold_ms == DEFAULT_HOLD_MS:
-            sent_cmd = s_cfg["pos_cmd"] if sign > 0 else s_cfg["neg_cmd"]
+        target = s_cfg["max"] if sign > 0 else s_cfg["min"]
+    elif mode == "preset":
+        if idx == 0:
+            target = 170 if sign > 0 else 0
+        elif idx == 1:
+            target = 150 if sign > 0 else 90
         else:
-            sent_cmd = f"J{idx},{val},{hold_ms}"
-        link.send(sent_cmd)
+            target = 170 if sign > 0 else 120
+    else:
+        target = _clamp_angle(idx, cur + sign * step)
 
-    # Nudge visual pose gently to reflect pulse direction
-    step_vis = max(2.0, min(14.0, (hold_ms / 120.0) * (power / 100.0) * 6.0))
-    player.nudge_visual_pose(idx, sign * step_vis)
-    target = int(round(player.pose[idx]))
+    player.set_manual_motor(idx, target)
+    sent_cmd = f"{s_cfg['cmd']}{int(target)}"
+    link.send(sent_cmd)
     return jsonify({
         "ok": True,
         "servo": idx,
-        "val": val,
-        "hold_ms": hold_ms,
-        "neutral": neutral,
+        "target": int(target),
         "cmd": sent_cmd,
-        "target": target,
         "pose": [round(a, 1) for a in player.pose],
     })
 
@@ -339,33 +386,30 @@ def api_direction():
 @app.post("/api/servo")
 def api_servo():
     body = request.get_json(silent=True) or {}
-    if "speed" in body:
-        _ensure_manual_speed(int(body["speed"]))
+    speed = max(10, min(150, int(body.get("speed", ws.manual_speed))))
+    ws.manual_speed = speed
+    ws._last_sent_speed = None
+    _send_speed_scale(speed)
 
     if "angles" in body and isinstance(body["angles"], list) and len(body["angles"]) == 4:
         pose = [_clamp_angle(i, body["angles"][i]) for i in range(4)]
         player.set_manual_pose(pose)
-        # Keep 1-motor-at-a-time safety: stop at neutral if multi-angle requested
-        link.send("S")
-        return jsonify({"ok": True, "pose": pose})
+        cmd_str = f"P{pose[0]},{pose[1]},{pose[2]},{pose[3]}"
+        link.send(cmd_str)
+        return jsonify({"ok": True, "cmd": cmd_str, "pose": pose})
 
     idx = int(body.get("servo", 0))
     if not (0 <= idx < 4):
         return jsonify({"ok": False, "error": "Invalid servo index"}), 400
+
     angle = _clamp_angle(idx, body.get("angle", SERVOS[idx]["home"]))
-    prev = float(player.pose[idx])
     player.set_manual_motor(idx, angle)
     link.clear_queue()
 
-    # Translate positional target delta into a safe smooth continuous-servo pulse
-    delta = angle - prev
-    if abs(delta) >= 2.0:
-        sign = 1 if delta > 0 else -1
-        val = compute_pulse_val(idx, sign, ws.neutrals[idx], ws.pulse_power)
-        hold_ms = int(max(50, min(320, 40 + abs(delta) * 5.0)))
-        cmd_str = f"J{idx},{val},{hold_ms}"
+    if idx == 3 and ws.jaw_mode == 0:
+        cmd_str = "C1" if angle >= 95 else "C0"
     else:
-        cmd_str = f"X{idx}"
+        cmd_str = f"{SERVOS[idx]['cmd']}{angle}"
     link.send(cmd_str)
     return jsonify({"ok": True, "pose": [round(a, 1) for a in player.pose], "cmd": cmd_str, "active_motor": idx})
 
@@ -375,40 +419,72 @@ def api_action():
     body = request.get_json(silent=True) or {}
     act = (body.get("action") or "").strip().lower()
 
-    if act == "home":
+    if act == "return":
         player.stop()
-        player.set_manual_pose(HOME_POSE)
-        link.send("H")
-    elif act == "claw_open":
-        player.nudge_visual_pose(3, +10)
-        link.clear_queue()
-        link.send("O")
-    elif act == "claw_close":
-        player.nudge_visual_pose(3, -10)
-        link.clear_queue()
+        player.set_manual_pose(RETURN_POSE)
+        _send_speed_scale(ws.manual_speed)
+        link.send("RETURN")
+    elif act == "home":
+        player.stop()
+        player.set_manual_pose([70, 150, 170, CLAW_CLOSED])
+        _send_speed_scale(ws.manual_speed)
+        link.send("X")
+    elif act == "arm_up":
+        player.pause()
+        player.set_manual_pose([player.pose[0], 90, 120, CLAW_CLOSED])
+        _send_speed_scale(ws.manual_speed)
+        link.send("W")
+    elif act == "arm_down":
+        player.pause()
+        player.set_manual_pose([player.pose[0], 150, 170, CLAW_OPEN])
+        _send_speed_scale(ws.manual_speed)
+        link.send("S")
+    elif act == "base_left":
+        player.pause()
+        player.set_manual_motor(0, 170)
+        _send_speed_scale(ws.manual_speed)
+        link.send("A")
+    elif act == "base_center":
+        player.pause()
+        player.set_manual_motor(0, 70)
+        _send_speed_scale(ws.manual_speed)
         link.send("C")
+    elif act == "base_right":
+        player.pause()
+        player.set_manual_motor(0, 0)
+        _send_speed_scale(ws.manual_speed)
+        link.send("D")
+    elif act == "claw_open":
+        player.pause()
+        player.set_manual_motor(3, CLAW_OPEN)
+        link.clear_queue()
+        link.send(f"G{CLAW_OPEN}" if ws.jaw_mode == 1 else f"JO,{ws.jaw_pulse_ms}")
+    elif act == "claw_close":
+        player.pause()
+        player.set_manual_motor(3, CLAW_CLOSED)
+        link.clear_queue()
+        link.send(f"G{CLAW_CLOSED}" if ws.jaw_mode == 1 else f"JC,{ws.jaw_pulse_ms}")
     elif act == "demo_start":
         player.stop()
+        _send_speed_scale(ws.manual_speed)
         link.send("D1")
     elif act == "demo_stop":
         player.stop()
         link.clear_queue()
-        link.send("S")
-    elif act == "stop":
+        link.send("D0")
+    elif act in ("stop", "estop", "stop_0", "stop_1", "stop_2"):
         player.stop()
         link.clear_queue()
         link.send("!", quiet=True)
-        link.send("S")
-    elif act == "estop":
-        player.stop()
-        link.clear_queue()
-        link.send("!", quiet=True)
-        link.send("S")
-    elif act in ("stop_0", "stop_1", "stop_2", "stop_3"):
-        m_idx = int(act[-1])
+        link.send("STOP")
+    elif act == "stop_3":
         player.pause()
         link.clear_queue()
-        link.send(f"X{m_idx}")
+        link.send("JS")
+    elif act == "ir_on":
+        link.send("I1")
+    elif act == "ir_off":
+        link.send("I0")
     elif act == "query":
         link.send("?")
     else:
@@ -449,7 +525,6 @@ def api_sample():
     kind = (body.get("kind") or "eeg").strip()
     autoplay = bool(body.get("autoplay", True))
 
-    # Allow loading any real sample file from samples/ folder by filename
     if os.path.isdir(SAMPLES_DIR) and kind in os.listdir(SAMPLES_DIR):
         path = os.path.join(SAMPLES_DIR, kind)
         with open(path, "rb") as fh:
@@ -459,12 +534,12 @@ def api_sample():
         return jsonify(payload)
 
     if kind == "eeg":
-        ds = demo_dataset(seconds=45, fs=250)
+        ds = demo_dataset(seconds=36, fs=250)
     elif kind == "bci_csv":
         t, chans, data = make_demo_eeg(seconds=30, fs=125, n_ch=4, seed=7)
         lines = ["% Sample Rate = 125 Hz\ntime_s," + ",".join(chans[:4])]
         arr = np.column_stack([t] + data[:4])
-        for row in arr[::1]:
+        for row in arr:
             lines.append(",".join(f"{v:.3f}" for v in row))
         ds = load_file("motor_imagery_bci.csv", ("\n".join(lines)).encode("utf-8"))
     elif kind == "image":
@@ -480,9 +555,9 @@ def api_sample():
         ds = load_file("brainwave_scan_card.png", buf.getvalue())
     elif kind == "text":
         prose = (
-            "Neural motor cortex alpha waves calm the robotic base! "
+            "Neural motor cortex alpha waves sweep the robotic base left and right! "
             "Beta bursts lift the shoulder high, while focused intention snaps the claw shut. "
-            "Smooth trajectories glide across space; relax, release, and return home."
+            "Smooth trajectories glide across space; relax, release, open the jaw, and return home."
         ) * 3
         ds = load_file("neural_command_poem.txt", prose.encode("utf-8"))
     elif kind == "audio":
@@ -518,7 +593,7 @@ def api_remap():
         if "mappings" in body and isinstance(body["mappings"], list):
             ws.mappings = body["mappings"]
         if "smoothing" in body:
-            ws.smoothing = max(0.0, min(0.98, float(body["smoothing"])))
+            ws.smoothing = max(0.0, min(0.985, float(body["smoothing"])))
         motion = compute_motion(ws.dataset, ws.mappings, ws.smoothing)
 
     player.load(motion)
@@ -542,7 +617,7 @@ def api_player():
     cmd = (body.get("cmd") or "").strip().lower()
 
     if "speed" in body:
-        player.speed = max(0.1, min(8.0, float(body["speed"])))
+        player.speed = max(0.1, min(4.0, float(body["speed"])))
     if "loop" in body:
         player.loop = bool(body["loop"])
     if "single_motor" in body:
@@ -550,20 +625,16 @@ def api_player():
     if "only_motor" in body:
         player.set_only_motor(int(body["only_motor"]))
     if "stream_speed" in body:
-        player.stream_speed = max(2, min(30, int(body["stream_speed"])))
-    if "hold_ms" in body:
-        hm = max(40, min(600, int(body["hold_ms"])))
-        ws.hold_ms = hm
-        player.hold_ms = hm
-    if "pulse_power" in body:
-        pp = max(30, min(100, int(body["pulse_power"])))
-        ws.pulse_power = pp
-        player.pulse_power = pp
+        sp = max(10, min(150, int(body["stream_speed"])))
+        player.stream_speed = sp
+        ws._last_sent_speed = None
+        if link.connected and player.state == "playing":
+            link.send(f"V{sp}", quiet=True)
+            ws._last_sent_speed = sp
 
     if cmd == "play":
         if ws.dataset is None:
-            # Auto-load default 8-ch Brain EEG dataset so clicking Play works immediately!
-            payload = _activate_dataset(demo_dataset(seconds=45, fs=250), autoplay=True)
+            payload = _activate_dataset(demo_dataset(seconds=36, fs=250), autoplay=True)
             payload["ok"] = True
             payload["auto_loaded"] = True
             return jsonify(payload)
@@ -572,22 +643,22 @@ def api_player():
     elif cmd == "pause":
         player.pause()
         link.clear_queue()
-        link.send("S")
+        link.send("STOP")
     elif cmd == "stop":
         player.stop()
         link.clear_queue()
-        link.send("S")
+        link.send("STOP")
     elif cmd == "seek":
         player.seek(float(body.get("t", 0.0)))
 
-    return jsonify({"ok": True, "player": player.status(), "pose": player.pose})
+    return jsonify({"ok": True, "player": player.status(), "pose": [round(a, 1) for a in player.pose]})
 
 
 def main():
     parser = argparse.ArgumentParser(description="NeuroArm 4-Servo Beast Dashboard")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5000)
-    parser.add_argument("--connect", default="", help="Auto-connect target (e.g. COM7 or tcp://192.168.4.1:9000)")
+    parser.add_argument("--connect", default="", help="Auto-connect target (e.g. COM8 or tcp://192.168.4.1:9000)")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
 
@@ -595,7 +666,6 @@ def main():
     if args.connect:
         link.connect(args.connect)
     else:
-        # Auto-connect if an STM32 ST-LINK port is already plugged in
         stm_ports = [p["device"] for p in link.list_ports() if p.get("stm32")]
         if stm_ports:
             link.connect(stm_ports[0])

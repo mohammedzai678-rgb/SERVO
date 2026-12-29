@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NEURO-ARM // 4-DOF STM32 + ESP32 Beast Dashboard</title>
-  <link rel="stylesheet" href="/static/styles.css?v=8">
+  <link rel="stylesheet" href="/static/styles.css?v=9">
 </head>
 <body>
   <header class="topbar">
@@ -12,7 +12,7 @@
       <div class="brand-badge">4-DOF</div>
       <div>
         <h1>NEURO-ARM <span>BEAST CONSOLE</span></h1>
-        <p>STM32F4xxRE HAL &bull; ESP32 Wireless Wi-Fi/BT &bull; Universal Brain/File-to-Motion Engine</p>
+        <p>Base D6 &bull; Shoulder D5 &bull; Elbow D9 &bull; Claw D10 &bull; IR A0/A1 + Buzzer D7 &bull; Slow Brain-Signal Engine</p>
       </div>
     </div>
 
@@ -33,35 +33,47 @@
       <div class="panel-head">
         <h2>LIVE KINEMATIC ARM &amp; MOTOR DECK</h2>
         <div class="telemetry">
-          <span id="activeMotorBadge" class="pill serial" style="padding:3px 8px;font-size:10px">1-MOTOR 5V SAFE</span>
+          <span id="activeMotorBadge" class="pill serial" style="padding:3px 8px;font-size:10px">SLOW 1-BY-1 READY</span>
           <span>TX <b id="statTx">0</b></span>
           <span>OK <b id="statOk">0</b></span>
           <span>ERR <b id="statErr">0</b></span>
         </div>
       </div>
 
-      <canvas id="armCanvas" width="560" height="270" style="cursor:grab;touch-action:none" title="Drag Left dial for Basement Left/Right, or drag Pink/Gold/Green joints Up/Down"></canvas>
+      <canvas id="armCanvas" width="560" height="270" style="cursor:grab;touch-action:none" title="Drag Left dial for Base Left/Center/Right, or drag Pink/Gold/Green joints"></canvas>
 
       <div class="quick-actions">
-        <button class="btn" data-action="home">Home Pose</button>
-        <button class="btn" data-action="claw_open">Claw Open</button>
-        <button class="btn" data-action="claw_close">Claw Close</button>
-        <button class="btn" data-action="demo_start">Pick &amp; Place Demo</button>
-        <button class="btn danger" data-action="stop">&#9632; STOP ALL</button>
-        <button class="btn ghost" data-action="query">Sync (?)</button>
+        <button class="btn" data-action="return">Return Pose</button>
+        <button class="btn" data-action="home">Home (X)</button>
+        <button class="btn" data-action="arm_up">Arm Up (W)</button>
+        <button class="btn" data-action="arm_down">Arm Down (S)</button>
+        <button class="btn accent" data-action="claw_open">&#9664;&#9654; Claw Open (O)</button>
+        <button class="btn accent" data-action="claw_close">&#9654;&#9664; Claw Close (K)</button>
+        <button class="btn" data-action="demo_start">Demo (D1)</button>
+        <button class="btn danger" data-action="stop">&#9632; STOP</button>
       </div>
 
-      <div class="speed-row">
-        <label for="manualPower">Pulse Power</label>
-        <input id="manualPower" type="range" min="40" max="100" step="5" value="100">
-        <span id="manualPowerVal">100%</span>
-        <label for="manualHold" style="margin-left:10px">Hold</label>
-        <input id="manualHold" type="range" min="60" max="300" step="10" value="120">
-        <span id="manualHoldVal">120 ms</span>
-        <span style="margin-left:10px;font-size:11px;color:var(--muted)">Stop Trim:</span>
-        <button type="button" class="btn" id="mainTrimDec" style="padding:2px 7px">-</button>
-        <b id="mainTrimVal" class="mono" style="color:var(--cyan)">94</b>
-        <button type="button" class="btn" id="mainTrimInc" style="padding:2px 7px">+</button>
+      <div class="speed-row" style="flex-wrap:wrap;gap:8px">
+        <label for="manualSpeed">Manual Speed</label>
+        <input id="manualSpeed" type="range" min="15" max="120" step="5" value="55">
+        <span id="manualSpeedVal" class="mono">55%</span>
+
+        <label for="brainSpeed" style="margin-left:8px">Brain/File Speed</label>
+        <input id="brainSpeed" type="range" min="15" max="100" step="5" value="30">
+        <span id="brainSpeedVal" class="mono">30% (Slow)</span>
+      </div>
+
+      <div class="speed-row" style="flex-wrap:wrap;gap:8px;margin-top:4px">
+        <label for="jawModeSelect">Claw Type:</label>
+        <select id="jawModeSelect" title="360-deg timed continuous jaw (default) or 180-deg positional servo">
+          <option value="0" selected>360&deg; Continuous Jaw (Timed)</option>
+          <option value="1">180&deg; Positional Servo (Hold)</option>
+        </select>
+        <span style="margin-left:6px;font-size:11px;color:var(--muted)">Claw Stop Trim:</span>
+        <button type="button" class="btn" id="mainTrimDec" style="padding:2px 8px">-</button>
+        <b id="mainTrimVal" class="mono" style="color:var(--cyan)">90</b>
+        <button type="button" class="btn" id="mainTrimInc" style="padding:2px 8px">+</button>
+        <button type="button" class="btn ghost" data-action="query" style="margin-left:auto;padding:3px 9px">Sync (?)</button>
       </div>
 
       <div id="servoCards" class="servo-cards"></div>
@@ -73,7 +85,7 @@
         <h2>UNIVERSAL BRAIN SIGNAL &amp; ANY-FILE EXTRACTOR</h2>
         <label class="toggle-inline">
           <input id="chkAutoplay" type="checkbox" checked>
-          <span>Auto-Move Motors on Upload</span>
+          <span>Auto-Move Motors Slowly on Upload</span>
         </label>
       </div>
 
@@ -96,7 +108,7 @@
       </div>
 
       <div id="datasetMeta" class="dataset-meta">
-        No dataset loaded yet &mdash; drop any file above or click an Instant Test Generator.
+        No dataset loaded yet &mdash; drop any Brain CSV / file above or click an Instant Test Generator.
       </div>
 
       <!-- Transport / Timeline Scrubber -->
@@ -108,30 +120,29 @@
         <input id="scrubber" type="range" min="0" max="100" step="0.05" value="0">
         <span id="timeLabel" class="mono">0.0s / 0.0s</span>
 
-        <select id="playSpeed" title="Playback time multiplier">
-          <option value="0.25">0.25x</option>
-          <option value="0.5">0.5x</option>
-          <option value="1" selected>1.0x</option>
+        <select id="playSpeed" title="Signal timeline progression speed">
+          <option value="0.25">0.25x (Ultra Slow)</option>
+          <option value="0.5" selected>0.5x (Slow Brain)</option>
+          <option value="1">1.0x</option>
           <option value="1.5">1.5x</option>
           <option value="2">2.0x</option>
-          <option value="4">4.0x</option>
         </select>
 
-        <select id="onlyMotorSelect" title="Choose 1-by-1 sequential or lock playback to a single motor">
-          <option value="-1" selected>1-by-1 All Motors</option>
-          <option value="0">Base Only (D12)</option>
-          <option value="1">Shoulder Only (D11)</option>
-          <option value="2">Elbow Only (D10)</option>
-          <option value="3">Claw Only (D6)</option>
+        <select id="onlyMotorSelect" title="Choose 1-by-1 all directions or lock playback to a single motor">
+          <option value="-1" selected>All 4 Motors</option>
+          <option value="0">Base Only (D6)</option>
+          <option value="1">Shoulder Only (D5)</option>
+          <option value="2">Elbow Only (D9)</option>
+          <option value="3">Claw Only (D10)</option>
         </select>
 
         <label class="toggle-inline">
           <input id="chkLoop" type="checkbox" checked>
           <span>Loop</span>
         </label>
-        <label class="toggle-inline" title="Moves strictly ONE motor at a time so direct STM32 5V USB power never browns out">
+        <label class="toggle-inline" title="Checked: moves 1 motor at a time (5V safe). Unchecked: glides all 4 joints together slowly per waypoint.">
           <input id="chkSingleMotor" type="checkbox" checked>
-          <span>1-Motor 5V Safe</span>
+          <span>1-by-1 Safe</span>
         </label>
       </div>
 
@@ -142,7 +153,7 @@
           <canvas id="rawCanvas" width="680" height="145"></canvas>
         </div>
         <div class="scope-box">
-          <div class="scope-title">4-SERVO COMPUTED TRAJECTORY (0&deg;&ndash;180&deg;)</div>
+          <div class="scope-title">4-SERVO FULL-DIRECTION TRAJECTORY (BASE 0-170&deg; &bull; SH 90-150&deg; &bull; EL 120-170&deg; &bull; CLAW)</div>
           <canvas id="motionCanvas" width="680" height="155"></canvas>
         </div>
       </div>
@@ -155,8 +166,8 @@
             <input id="inpFs" type="number" step="any" min="0.1" value="250">
           </label>
           <label>Smoothing
-            <input id="inpSmooth" type="range" min="0" max="0.95" step="0.05" value="0.6">
-            <span id="smoothVal">0.60</span>
+            <input id="inpSmooth" type="range" min="0" max="0.96" step="0.02" value="0.72">
+            <span id="smoothVal">0.72</span>
           </label>
           <button id="btnRemap" class="btn">Apply Mapping</button>
         </div>
@@ -184,7 +195,7 @@
         <div class="console-head">
           <span>LIVE STM32 / ESP32 COMMAND STREAM</span>
           <form id="rawForm" class="raw-form">
-            <input id="rawInput" type="text" placeholder="Raw cmd: L, R, U, D, F, B, O, C, S (stop@94), J0,70,120, N0,94, D1, ?">
+            <input id="rawInput" type="text" placeholder="Raw cmd: A, D, C, W, S, O (open), K (close), X, B70, U110, E140, P70,100,130,45, ?">
             <button type="submit" class="btn">Send</button>
           </form>
         </div>
@@ -193,6 +204,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=8"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>
