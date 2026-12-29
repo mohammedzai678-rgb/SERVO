@@ -191,8 +191,8 @@
           </select>
         </label>
         <label>Speed:
-          <input id="ctrlSpeed" type="range" min="15" max="120" step="5" value="55">
-          <b id="ctrlSpeedVal" class="mono">55%</b>
+          <input id="ctrlSpeed" type="range" min="15" max="150" step="5" value="100">
+          <b id="ctrlSpeedVal" class="mono">100%</b>
         </label>
         <label>Step:
           <select id="ctrlStep">
@@ -230,7 +230,7 @@
         <!-- 1: SHOULDER D5 -->
         <div class="dpad-card" style="border-top-color:#ff2bd6">
           <div class="dpad-head">
-            <b style="color:#ff2bd6;font-size:15px">2. SHOULDER (D5 / PB4)</b>
+            <b style="color:#ff2bd6;font-size:15px">2. SHOULDER (D5 / D12)</b>
             <span id="ang1" class="servo-readout">100&deg;</span>
           </div>
           <div class="dpad-sub">
@@ -247,7 +247,7 @@
         <!-- 2: ELBOW D9 -->
         <div class="dpad-card" style="border-top-color:#ffd400">
           <div class="dpad-head">
-            <b style="color:#ffd400;font-size:15px">3. ELBOW (D9 / PC7)</b>
+            <b style="color:#ffd400;font-size:15px">3. ELBOW (D9 / D11)</b>
             <span id="ang2" class="servo-readout">130&deg;</span>
           </div>
           <div class="dpad-sub">
@@ -268,7 +268,7 @@
             <span id="ang3" class="servo-readout">CLOSED</span>
           </div>
           <div class="dpad-sub">
-            <span>Stop Trim: <b id="jawStopVal">90</b></span>
+            <span>Stop Trim: <b id="jawStopVal">87</b></span>
             <span class="trim-row">
               <button type="button" class="btn trim-btn" id="jawTrimDec">-</button>
               <button type="button" class="btn trim-btn" id="jawTrimInc">+</button>
@@ -277,7 +277,7 @@
           </div>
           <div class="dir-btns">
             <button class="btn dir-btn accent" data-dir="claw_open" data-idx="3">&#9664;&#9654; OPEN (O)</button>
-            <button class="btn center-btn" id="btnStopJaw">90</button>
+            <button class="btn center-btn" id="btnStopJaw">87</button>
             <button class="btn dir-btn accent" data-dir="claw_close" data-idx="3">&#9654;&#9664; CLOSE (K)</button>
           </div>
         </div>

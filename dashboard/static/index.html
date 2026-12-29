@@ -55,12 +55,12 @@
 
       <div class="speed-row" style="flex-wrap:wrap;gap:8px">
         <label for="manualSpeed">Manual Speed</label>
-        <input id="manualSpeed" type="range" min="15" max="120" step="5" value="55">
-        <span id="manualSpeedVal" class="mono">55%</span>
+        <input id="manualSpeed" type="range" min="15" max="150" step="5" value="100">
+        <span id="manualSpeedVal" class="mono">100%</span>
 
         <label for="brainSpeed" style="margin-left:8px">Brain/File Speed</label>
-        <input id="brainSpeed" type="range" min="15" max="100" step="5" value="30">
-        <span id="brainSpeedVal" class="mono">30% (Slow)</span>
+        <input id="brainSpeed" type="range" min="15" max="150" step="5" value="85">
+        <span id="brainSpeedVal" class="mono">85%</span>
       </div>
 
       <div class="speed-row" style="flex-wrap:wrap;gap:8px;margin-top:4px">
@@ -71,7 +71,7 @@
         </select>
         <span style="margin-left:6px;font-size:11px;color:var(--muted)">Claw Stop Trim:</span>
         <button type="button" class="btn" id="mainTrimDec" style="padding:2px 8px">-</button>
-        <b id="mainTrimVal" class="mono" style="color:var(--cyan)">90</b>
+        <b id="mainTrimVal" class="mono" style="color:var(--cyan)">87</b>
         <button type="button" class="btn" id="mainTrimInc" style="padding:2px 8px">+</button>
         <label class="toggle-inline" style="margin-left:8px" title="Enable/disable A0/A1 IR obstacle sensors + D7 buzzer">
           <input id="chkIrSensors" type="checkbox">
@@ -127,10 +127,10 @@
 
         <select id="playSpeed" title="Signal timeline progression speed">
           <option value="0.25">0.25x (Ultra Slow)</option>
-          <option value="0.5" selected>0.5x (Slow Brain)</option>
-          <option value="1">1.0x</option>
-          <option value="1.5">1.5x</option>
-          <option value="2">2.0x</option>
+          <option value="0.5">0.5x (Slow)</option>
+          <option value="1" selected>1.0x (Smooth)</option>
+          <option value="1.5">1.5x (Brisk)</option>
+          <option value="2">2.0x (Fast)</option>
         </select>
 
         <select id="onlyMotorSelect" title="Choose 1-by-1 all directions or lock playback to a single motor">

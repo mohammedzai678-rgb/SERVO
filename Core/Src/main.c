@@ -146,7 +146,7 @@ static uint32_t lastActiveMoveTick = 0;
 
 static const int JAW_OPEN = 135;             /* ~2000 us strong open drive  */
 static const int JAW_CLOSE = 45;             /* ~1000 us strong close drive */
-static int jawStop = 90;                     /* ~1500 us neutral stop (tunable via N<75..110>) */
+static int jawStop = 87;                     /* hardware-calibrated neutral stop (tunable via N<75..110>) */
 
 static uint32_t jawOpenTime = 480;           /* ms to spin open completely  */
 static uint32_t jawCloseTime = 480;          /* ms to spin closed completely */
@@ -1474,6 +1474,18 @@ static void setup(void)
                  GPIO_AF2_TIM3, (int)(elbowPos + 0.5f));
     servo_attach(&jawServo, JAW_PORT, JAW_PIN,
                  GPIO_AF2_TIM4, jawStop);
+
+    /* Also mirror TIM3_CH1 onto D12 (PA6) and TIM3_CH2 onto D11 (PA7) so
+     * joints wired to EITHER {D6, D5, D9, D10} OR {D12, D11, D10, D6} receive PWM! */
+    {
+        GPIO_InitTypeDef mirrorGpio = {0};
+        mirrorGpio.Pin       = GPIO_PIN_6 | GPIO_PIN_7;
+        mirrorGpio.Mode      = GPIO_MODE_AF_PP;
+        mirrorGpio.Pull      = GPIO_NOPULL;
+        mirrorGpio.Speed     = GPIO_SPEED_FREQ_LOW;
+        mirrorGpio.Alternate = GPIO_AF2_TIM3;
+        HAL_GPIO_Init(GPIOA, &mirrorGpio);
+    }
 
     HAL_Delay(1000);
 

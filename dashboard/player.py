@@ -95,9 +95,9 @@ class Player:
         delta = abs(target_val - start_val)
         if delta < 2.0:
             return 0.0
-        # Match STM32 50 Hz smoothStep physical rate (Base ~80*scale deg/s avg, Arm ~36*scale deg/s avg)
-        deg_per_s = (68.0 if idx == 0 else 32.0) * scale
-        return max(0.45, delta / max(4.0, deg_per_s) + 0.30)
+        # Match STM32 50 Hz smoothStep physical rate (Base ~80*scale deg/s avg, Arm ~42*scale deg/s avg)
+        deg_per_s = (80.0 if idx == 0 else 42.0) * scale
+        return max(0.32, delta / max(6.0, deg_per_s) + 0.14)
 
     def play(self):
         if self.motion is None:

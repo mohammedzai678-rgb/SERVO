@@ -14,7 +14,7 @@ BAUDRATE = 115200
 
 JAW_OPEN_DEG = 135
 JAW_CLOSE_DEG = 45
-JAW_STOP_DEFAULT = 90
+JAW_STOP_DEFAULT = 87
 JAW_STOP_MIN = 75
 JAW_STOP_MAX = 110
 JAW_PULSE_MS_DEFAULT = 480
@@ -39,7 +39,7 @@ SERVOS = [
         "name": "Shoulder",
         "motion": "Up (90°) / Down (150°)",
         "cmd": "U",
-        "pin": "D5 / PB4 (TIM3_CH1)",
+        "pin": "D5 / PB4 (+ D12 / PA6)",
         "min": 80,
         "max": 160,
         "signal_min": 90,
@@ -52,7 +52,7 @@ SERVOS = [
         "name": "Elbow",
         "motion": "Up (120°) / Straight-Down (170°)",
         "cmd": "E",
-        "pin": "D9 / PC7 (TIM3_CH2)",
+        "pin": "D9 / PC7 (+ D11 / PA7)",
         "min": 95,
         "max": 175,
         "signal_min": 120,
@@ -83,13 +83,13 @@ RETURN_POSE = [70, 100, 130, CLAW_CLOSED]
 # Home pose ('X' / 'HOME'): Base=70, Shoulder=150, Elbow=170, Claw=Closed(45)
 HOME_POSE = list(RETURN_POSE)
 
-# Slow, smooth, wait-until-reached Brain/File playback settings
+# Smooth, responsive, wait-until-reached Brain/File playback settings
 SINGLE_MOTOR_DEFAULT = True
-DEFAULT_PLAYBACK_TIMELINE_SPEED = 0.5   # slow 0.5x timeline progression for brain signals
-DEFAULT_STREAM_SPEED = 30               # V30 -> 30% STM32 speed (~15 deg/s arm, ~30 deg/s base)
-DEFAULT_MANUAL_SPEED = 55               # V55 -> calm, smooth manual glide speed (10..200%)
-INTER_WAYPOINT_DWELL_S = 0.65           # calm settle pause after reaching each target
+DEFAULT_PLAYBACK_TIMELINE_SPEED = 1.0   # 1.0x responsive timeline progression for brain signals
+DEFAULT_STREAM_SPEED = 85               # V85 -> 85% STM32 speed (~1.0-1.5s per full sweep)
+DEFAULT_MANUAL_SPEED = 100              # V100 -> 100% native smooth speed
+INTER_WAYPOINT_DWELL_S = 0.18           # crisp settle pause after reaching each target
 PLAYER_TICK_S = 0.03                    # player loop period (~33 Hz)
-STREAM_PERIOD_S = 0.12                  # minimum spacing on manual drag updates
+STREAM_PERIOD_S = 0.10                  # minimum spacing on manual drag updates
 
 MAX_UPLOAD_MB = 300

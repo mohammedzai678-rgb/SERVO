@@ -80,7 +80,7 @@ def run_verification(samples_dir: str):
     assert "D5" in cfg["servos"][1]["pin"] and cfg["servos"][1]["home"] == 100
     assert "D9" in cfg["servos"][2]["pin"] and cfg["servos"][2]["home"] == 130
     assert "D10" in cfg["servos"][3]["pin"]
-    assert cfg["stream_speed"] == 30 and cfg["playback_speed"] == 0.5, cfg
+    assert cfg["stream_speed"] == 85 and cfg["playback_speed"] == 1.0, cfg
 
     # Verify directional & reliable Claw Open / Close endpoints
     r_left = client.post("/api/direction", json={"dir": "base_left", "mode": "step", "step": 15}).get_json()
@@ -92,8 +92,8 @@ def run_verification(samples_dir: str):
     r_close = client.post("/api/direction", json={"dir": "claw_close"}).get_json()
     assert r_close["ok"] and r_close["cmd"].startswith("JC,"), r_close
 
-    r_neut = client.post("/api/neutral", json={"stop_val": 90, "jaw_mode": 0}).get_json()
-    assert r_neut["ok"] and r_neut["jaw_stop"] == 90 and r_neut["jaw_mode"] == 0, r_neut
+    r_neut = client.post("/api/neutral", json={"stop_val": 87, "jaw_mode": 0}).get_json()
+    assert r_neut["ok"] and r_neut["jaw_stop"] == 87 and r_neut["jaw_mode"] == 0, r_neut
 
     client.post("/api/direction", json={"dir": "return"})
 
@@ -181,9 +181,9 @@ def run_verification(samples_dir: str):
     client.post("/api/action", json={"action": "estop"})
     time.sleep(0.15)
     play_cmds = rx_cmds[rx_before_play:]
-    assert "V30" in play_cmds, f"Expected slow V30 speed during brain playback, got {play_cmds}"
-    # Over 1.2s of slow playback, waypoint pacing must send <= 6 commands (never dozens of flooded packets!)
-    assert len(play_cmds) <= 6, f"Too many commands streamed during 1.2s: {play_cmds}"
+    assert "V85" in play_cmds, f"Expected V85 speed during brain playback, got {play_cmds}"
+    # Over 1.2s of waypoint playback, pacing sends <= 8 commands (never dozens of flooded packets!)
+    assert len(play_cmds) <= 8, f"Too many commands streamed during 1.2s: {play_cmds}"
 
     st = client.get("/api/status").get_json()
     client.post("/api/disconnect")
