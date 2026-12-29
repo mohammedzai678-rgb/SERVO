@@ -235,6 +235,12 @@ class Player:
                 if self._last_sent_v != int(self.stream_speed):
                     self.link.send(f"V{int(self.stream_speed)}", quiet=True)
                     self._last_sent_v = int(self.stream_speed)
+                self._log(
+                    f"[SIGNAL->SERVO] t={self.t:.1f}s | {SERVOS[am]['name']}: "
+                    f"{self._wp_start_pose[am]:.0f}° -> {target:.0f}° "
+                    f"(move={self._wp_duration:.2f}s + dwell={INTER_WAYPOINT_DWELL_S:.2f}s @ V{int(self.stream_speed)}%)",
+                    "info",
+                )
                 self._send_single_joint_cmd(am, target)
 
         am = self.active_motor
@@ -284,6 +290,11 @@ class Player:
             if self._last_sent_v != int(self.stream_speed):
                 self.link.send(f"V{int(self.stream_speed)}", quiet=True)
                 self._last_sent_v = int(self.stream_speed)
+            self._log(
+                f"[SIGNAL->4-AXIS] t={self.t:.1f}s | Pose=[B:{int(wp[0])}°, S:{int(wp[1])}°, E:{int(wp[2])}°, C:{int(wp[3])}°] "
+                f"(move={self._wp_duration:.2f}s + dwell={INTER_WAYPOINT_DWELL_S:.2f}s @ V{int(self.stream_speed)}%)",
+                "info",
+            )
             self.link.send(f"P{int(wp[0])},{int(wp[1])},{int(wp[2])},{int(wp[3])}")
 
         if self._wp_elapsed < self._wp_duration:

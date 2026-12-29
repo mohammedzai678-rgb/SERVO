@@ -709,6 +709,7 @@
     $("brainSpeedVal").textContent = `${$("brainSpeed").value}% (Slow)`;
     $("mainTrimVal").textContent = state.jawStop;
     $("jawModeSelect").value = String(state.jawMode);
+    if ($("chkIrSensors")) $("chkIrSensors").checked = Boolean(cfg.ir_enabled);
     if (cfg.playback_speed) $("playSpeed").value = String(cfg.playback_speed);
 
     buildServoCards();
@@ -757,6 +758,12 @@
       state.jawMode = jm;
       await api("/api/neutral", { json: { jaw_mode: jm } });
     });
+
+    if ($("chkIrSensors")) {
+      $("chkIrSensors").addEventListener("change", (e) => {
+        api("/api/action", { json: { action: e.target.checked ? "ir_on" : "ir_off" } });
+      });
+    }
 
     const nudgeTrim = async (delta) => {
       const next = Math.max(75, Math.min(110, state.jawStop + delta));

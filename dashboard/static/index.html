@@ -73,6 +73,10 @@
         <button type="button" class="btn" id="mainTrimDec" style="padding:2px 8px">-</button>
         <b id="mainTrimVal" class="mono" style="color:var(--cyan)">90</b>
         <button type="button" class="btn" id="mainTrimInc" style="padding:2px 8px">+</button>
+        <label class="toggle-inline" style="margin-left:8px" title="Enable/disable A0/A1 IR obstacle sensors + D7 buzzer">
+          <input id="chkIrSensors" type="checkbox">
+          <span>IR Sensors (A0/A1)</span>
+        </label>
         <button type="button" class="btn ghost" data-action="query" style="margin-left:auto;padding:3px 9px">Sync (?)</button>
       </div>
 
@@ -99,9 +103,10 @@
       </div>
 
       <div class="sample-bar">
-        <span>Instant Test Generators:</span>
-        <button class="chip" data-sample="eeg">8-Ch Brain EEG</button>
-        <button class="chip" data-sample="bci_csv">Motor-Imagery CSV</button>
+        <span>Instant Test / Sample Files:</span>
+        <button class="chip" data-sample="brain_eeg_8ch.csv">brain_eeg_8ch.csv</button>
+        <button class="chip" data-sample="openbci_motor_imagery.txt">OpenBCI TXT</button>
+        <button class="chip" data-sample="eeg">8-Ch Synthetic EEG</button>
         <button class="chip" data-sample="image">Image Scan</button>
         <button class="chip" data-sample="text">Text Rhythm</button>
         <button class="chip" data-sample="audio">Audio Groove</button>
@@ -204,6 +209,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>

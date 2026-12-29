@@ -95,6 +95,7 @@ class _Workspace:
         self.jaw_stop = JAW_STOP_DEFAULT
         self.jaw_mode = 0        # 0 = 360 timed (default), 1 = 180 positional
         self.jaw_pulse_ms = JAW_PULSE_MS_DEFAULT
+        self.ir_enabled = False  # False prevents flickering IR sensor from hijacking brain playback; toggleable via UI
         self._last_sent_speed = None
 
 
@@ -175,6 +176,7 @@ def api_config():
         "jaw_stop": ws.jaw_stop,
         "jaw_mode": ws.jaw_mode,
         "jaw_pulse_ms": ws.jaw_pulse_ms,
+        "ir_enabled": ws.ir_enabled,
         "sample_files": sample_files,
     })
 
@@ -190,8 +192,10 @@ def api_connect():
     port = (body.get("port") or "").strip() or None
     ws._last_sent_speed = None
     ok = link.connect(port)
-    if ok and link.reported and len(link.reported) == 4:
-        player.set_manual_pose([_clamp_angle(i, link.reported[i]) for i in range(4)])
+    if ok:
+        link.send("I1" if ws.ir_enabled else "I0", quiet=True)
+        if link.reported and len(link.reported) == 4:
+            player.set_manual_pose([_clamp_angle(i, link.reported[i]) for i in range(4)])
     return jsonify({"ok": ok, "link": link.status()})
 
 
@@ -482,8 +486,10 @@ def api_action():
         link.clear_queue()
         link.send("JS")
     elif act == "ir_on":
+        ws.ir_enabled = True
         link.send("I1")
     elif act == "ir_off":
+        ws.ir_enabled = False
         link.send("I0")
     elif act == "query":
         link.send("?")
@@ -658,17 +664,28 @@ def main():
     parser = argparse.ArgumentParser(description="NeuroArm 4-Servo Beast Dashboard")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5000)
-    parser.add_argument("--connect", default="", help="Auto-connect target (e.g. COM8 or tcp://192.168.4.1:9000)")
+    parser.add_argument("--connect", default="", help="Auto-connect target (e.g. COM10 or tcp://192.168.4.1:9000)")
+    parser.add_argument("--autoload", default="", help="Optional CSV/signal file path to extract and play on startup")
+    parser.add_argument("--ir", action="store_true", help="Keep IR obstacle avoidance enabled on startup")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
 
+    ws.ir_enabled = bool(args.ir)
     elog.add("NeuroArm Beast Dashboard booted", "ok")
     if args.connect:
-        link.connect(args.connect)
+        ok = link.connect(args.connect)
     else:
         stm_ports = [p["device"] for p in link.list_ports() if p.get("stm32")]
-        if stm_ports:
-            link.connect(stm_ports[0])
+        ok = link.connect(stm_ports[0]) if stm_ports else False
+
+    if ok:
+        link.send("I1" if ws.ir_enabled else "I0", quiet=True)
+        elog.add(f"IR obstacle avoidance {'ENABLED (I1)' if ws.ir_enabled else 'MUTED (I0 - toggle ON anytime in UI)'}", "info")
+
+    if args.autoload and os.path.isfile(args.autoload):
+        with open(args.autoload, "rb") as fh:
+            ds = load_file(os.path.basename(args.autoload), fh.read())
+        _activate_dataset(ds, autoplay=True)
 
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(f"http://{args.host}:{args.port}")).start()
