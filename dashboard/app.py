@@ -95,7 +95,9 @@ class _Workspace:
         self.jaw_stop = JAW_STOP_DEFAULT
         self.jaw_mode = 0        # 0 = 360 timed (default), 1 = 180 positional
         self.jaw_pulse_ms = JAW_PULSE_MS_DEFAULT
-        self.ir_enabled = False  # False prevents flickering IR sensor from hijacking brain playback; toggleable via UI
+        self.ir_enabled = False      # False prevents flickering IR sensor from hijacking brain playback; toggleable via UI
+        self.buzzer_enabled = False  # False keeps D7 (PA8) silent in High-Z unless explicitly toggled ON
+        self.last_payload = None
         self._last_sent_speed = None
 
 
@@ -131,7 +133,7 @@ def _activate_dataset(ds, autoplay: bool = True, smoothing: float | None = None)
     )
     if autoplay:
         player.play()
-    return {
+    payload = {
         "dataset": ds.summary(),
         "channels_preview": preview(ds),
         "mappings": ws.mappings,
@@ -139,6 +141,8 @@ def _activate_dataset(ds, autoplay: bool = True, smoothing: float | None = None)
         "motion": motion_preview(motion),
         "player": player.status(),
     }
+    ws.last_payload = payload
+    return payload
 
 
 # ---------------------------------------------------------------------- routes
@@ -177,6 +181,8 @@ def api_config():
         "jaw_mode": ws.jaw_mode,
         "jaw_pulse_ms": ws.jaw_pulse_ms,
         "ir_enabled": ws.ir_enabled,
+        "buzzer_enabled": ws.buzzer_enabled,
+        "active_dataset": ws.last_payload,
         "sample_files": sample_files,
     })
 
@@ -194,6 +200,7 @@ def api_connect():
     ok = link.connect(port)
     if ok:
         link.send("I1" if ws.ir_enabled else "I0", quiet=True)
+        link.send("BZ1" if ws.buzzer_enabled else "BZ0", quiet=True)
         if link.reported and len(link.reported) == 4:
             player.set_manual_pose([_clamp_angle(i, link.reported[i]) for i in range(4)])
     return jsonify({"ok": ok, "link": link.status()})
@@ -491,6 +498,14 @@ def api_action():
     elif act == "ir_off":
         ws.ir_enabled = False
         link.send("I0")
+    elif act == "buzzer_on":
+        ws.buzzer_enabled = True
+        link.send("BZ1")
+    elif act == "buzzer_off":
+        ws.buzzer_enabled = False
+        link.send("BZ0")
+    elif act == "buzzer_test":
+        link.send("BZT")
     elif act == "query":
         link.send("?")
     else:
@@ -607,14 +622,16 @@ def api_remap():
     if was_playing:
         player.play()
 
-    return jsonify({
-        "ok": True,
+    res_payload = {
         "dataset": ws.dataset.summary(),
+        "channels_preview": preview(ws.dataset),
         "mappings": ws.mappings,
         "smoothing": ws.smoothing,
         "motion": motion_preview(motion),
         "player": player.status(),
-    })
+    }
+    ws.last_payload = res_payload
+    return jsonify({"ok": True, **res_payload})
 
 
 @app.post("/api/player")
@@ -680,7 +697,12 @@ def main():
 
     if ok:
         link.send("I1" if ws.ir_enabled else "I0", quiet=True)
-        elog.add(f"IR obstacle avoidance {'ENABLED (I1)' if ws.ir_enabled else 'MUTED (I0 - toggle ON anytime in UI)'}", "info")
+        link.send("BZ1" if ws.buzzer_enabled else "BZ0", quiet=True)
+        elog.add(
+            f"IR sensors {'ENABLED (I1)' if ws.ir_enabled else 'MUTED (I0)'} | "
+            f"Buzzer D7 {'ENABLED (BZ1)' if ws.buzzer_enabled else 'SILENCED (BZ0 High-Z)'}",
+            "info",
+        )
 
     if args.autoload and os.path.isfile(args.autoload):
         with open(args.autoload, "rb") as fh:

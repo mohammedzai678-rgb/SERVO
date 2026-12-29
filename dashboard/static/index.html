@@ -73,9 +73,13 @@
         <button type="button" class="btn" id="mainTrimDec" style="padding:2px 8px">-</button>
         <b id="mainTrimVal" class="mono" style="color:var(--cyan)">87</b>
         <button type="button" class="btn" id="mainTrimInc" style="padding:2px 8px">+</button>
-        <label class="toggle-inline" style="margin-left:8px" title="Enable/disable A0/A1 IR obstacle sensors + D7 buzzer">
+        <label class="toggle-inline" style="margin-left:8px" title="Enable/disable A0/A1 IR obstacle sensors">
           <input id="chkIrSensors" type="checkbox">
-          <span>IR Sensors (A0/A1)</span>
+          <span>IR (A0/A1)</span>
+        </label>
+        <label class="toggle-inline" style="margin-left:6px" title="Enable/mute D7 (PA8) buzzer (High-Z silent when unchecked)">
+          <input id="chkBuzzer" type="checkbox">
+          <span>Buzzer (D7)</span>
         </label>
         <button type="button" class="btn ghost" data-action="query" style="margin-left:auto;padding:3px 9px">Sync (?)</button>
       </div>

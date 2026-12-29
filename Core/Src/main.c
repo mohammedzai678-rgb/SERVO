@@ -46,8 +46,6 @@
  * ============================================ */
 
 #define IR_DETECTED     GPIO_PIN_RESET  /* most IR modules give LOW on object */
-#define BUZZER_ON       GPIO_PIN_SET    /* use RESET for an active-low buzzer */
-#define BUZZER_OFF      GPIO_PIN_RESET
 
 static const float AVOID_ANGLE = 30.0f;      /* base moves this far away */
 static const int MAX_AVOID_TRIES = 2;        /* then stop and wait */
@@ -60,7 +58,13 @@ static AvoidState avoidState = NORMAL;
 static float avoidBase = 0.0f;
 static int avoidTries = 0;
 
-static bool irEnabled = true;
+/* Disabled by default at boot so active-low buzzers on D7 (PA8) never ring
+ * continuously and desk/wire reflections on A0/A1 do not block arm motion.
+ * Enable anytime via I1 (IR) and BZ1 (Buzzer). */
+static bool irEnabled = false;
+static bool buzzerEnabled = false;
+static bool buzzerActiveLow = true;
+static uint32_t buzzerTestUntil = 0U;
 static bool leftObject = false;
 static bool rightObject = false;
 
@@ -451,15 +455,54 @@ static void updateSensors(void)
 }
 
 /* ============================================
- * BUZZER (beeps while any object is detected)
- * ============================================ */
+ * BUZZER ON D7 (PA8) - HIGH-Z SILENT OFF STATE
+ * ============================================
+ * PA8 is a 5V-tolerant (FT) GPIO on STM32F401RE / STM32F446RE.
+ * Putting PA8 in High-Z Input (GPIO_NOPULL) when OFF guarantees 0 uA pin
+ * current and 100% silence on ALL buzzer modules (5V Active-LOW PNP, 3.3V
+ * Active-LOW PNP, and Active-HIGH NPN/direct buzzers). */
+
+static void setBuzzerPin(bool active, bool force)
+{
+    static int8_t lastState = -1;
+    int8_t targetState = active ? (buzzerActiveLow ? 1 : 2) : 0;
+
+    if (!force && lastState == targetState) {
+        return;
+    }
+    lastState = targetState;
+
+    GPIO_InitTypeDef gpio = {0};
+    gpio.Pin   = BUZZER_PIN;
+    gpio.Pull  = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_LOW;
+
+    if (!active) {
+        gpio.Mode = GPIO_MODE_INPUT;
+        HAL_GPIO_Init(BUZZER_PORT, &gpio);
+    } else if (buzzerActiveLow) {
+        HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN, GPIO_PIN_RESET);
+        gpio.Mode = GPIO_MODE_OUTPUT_OD;
+        HAL_GPIO_Init(BUZZER_PORT, &gpio);
+    } else {
+        HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN, GPIO_PIN_SET);
+        gpio.Mode = GPIO_MODE_OUTPUT_PP;
+        HAL_GPIO_Init(BUZZER_PORT, &gpio);
+    }
+}
 
 static void updateBuzzer(void)
 {
-    bool beep = (leftObject || rightObject)
-                && ((HAL_GetTick() / BEEP_TIME) % 2U == 0U);
+    uint32_t now = HAL_GetTick();
+    bool testBeep = (buzzerTestUntil != 0U) && ((int32_t)(buzzerTestUntil - now) > 0);
+    if (!testBeep && buzzerTestUntil != 0U) {
+        buzzerTestUntil = 0U;
+    }
 
-    HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN, beep ? BUZZER_ON : BUZZER_OFF);
+    bool irBeep = buzzerEnabled && irEnabled && (leftObject || rightObject)
+                  && ((now / BEEP_TIME) % 2U == 0U);
+
+    setBuzzerPin(testBeep || irBeep, false);
 }
 
 /* ============================================
@@ -1145,7 +1188,40 @@ static void executeLine(USART_TypeDef *port, const char *rawLine)
     int v1 = 0, v2 = 0, v3 = 0, v4 = 0;
 
     switch (head) {
-    case 'B': /* B<0..170> -> Base target angle */
+    case 'B': /* B<0..170> -> Base target angle | BZ0/BZ1/BZT/BZP0/BZP1 -> D7 Buzzer control */
+        if (toupper((unsigned char)*p) == 'Z') {
+            p++;
+            if (strcmp(p, "0") == 0) {
+                buzzerEnabled = false;
+                buzzerTestUntil = 0U;
+                setBuzzerPin(false, true);
+                serial_reply_port(port, "OK");
+                return;
+            }
+            if (strcmp(p, "1") == 0) {
+                buzzerEnabled = true;
+                serial_reply_port(port, "OK");
+                return;
+            }
+            if (str_ieq(p, "T")) {
+                buzzerTestUntil = HAL_GetTick() + 120U;
+                serial_reply_port(port, "OK");
+                return;
+            }
+            if (str_ieq(p, "P0")) {
+                buzzerActiveLow = true;
+                setBuzzerPin(false, true);
+                serial_reply_port(port, "OK");
+                return;
+            }
+            if (str_ieq(p, "P1")) {
+                buzzerActiveLow = false;
+                setBuzzerPin(false, true);
+                serial_reply_port(port, "OK");
+                return;
+            }
+            break;
+        }
         if (parse_int_arg(&p, 0, 170, &v1) && *p == '\0') {
             demoStep = 0;
             resetAvoidance();
@@ -1336,6 +1412,7 @@ static void executeLine(USART_TypeDef *port, const char *rawLine)
             irEnabled = false;
             leftObject = false;
             rightObject = false;
+            setBuzzerPin(false, true);
             resetAvoidance();
             serial_reply_port(port, "OK");
             return;
@@ -1399,6 +1476,9 @@ static void hardware_init(void)
     GPIO_InitTypeDef gpio = {0};
 
     __HAL_RCC_GPIOA_CLK_ENABLE();
+    /* Silence Buzzer D7 (PA8) immediately on reset via High-Z floating input */
+    setBuzzerPin(false, true);
+
     __HAL_RCC_GPIOB_CLK_ENABLE();
     __HAL_RCC_GPIOC_CLK_ENABLE();
     __HAL_RCC_USART1_CLK_ENABLE();
@@ -1429,13 +1509,8 @@ static void hardware_init(void)
     gpio.Alternate = 0;
     HAL_GPIO_Init(IR_PORT, &gpio);
 
-    /* Buzzer output, off */
-    HAL_GPIO_WritePin(BUZZER_PORT, BUZZER_PIN, BUZZER_OFF);
-    gpio.Pin   = BUZZER_PIN;
-    gpio.Mode  = GPIO_MODE_OUTPUT_PP;
-    gpio.Pull  = GPIO_NOPULL;
-    gpio.Speed = GPIO_SPEED_FREQ_LOW;
-    HAL_GPIO_Init(BUZZER_PORT, &gpio);
+    /* Buzzer D7 (PA8) kept in High-Z silent state (already set at top of hardware_init) */
+    setBuzzerPin(false, true);
 
     /* Onboard LED LD2 (PA5) & USER button B1 (PC13) */
     HAL_GPIO_WritePin(LD2_GPIO_Port, LD2_Pin, GPIO_PIN_RESET);

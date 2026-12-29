@@ -703,18 +703,23 @@
     state.jawStop = cfg.jaw_stop ?? 90;
     state.jawMode = cfg.jaw_mode ?? 0;
 
-    $("manualSpeed").value = cfg.manual_speed ?? 55;
+    $("manualSpeed").value = cfg.manual_speed ?? 100;
     $("manualSpeedVal").textContent = `${$("manualSpeed").value}%`;
-    $("brainSpeed").value = cfg.stream_speed ?? 30;
-    $("brainSpeedVal").textContent = `${$("brainSpeed").value}% (Slow)`;
+    $("brainSpeed").value = cfg.stream_speed ?? 85;
+    const initSp = Number($("brainSpeed").value);
+    $("brainSpeedVal").textContent = `${initSp}%${initSp <= 40 ? " (Slow)" : ""}`;
     $("mainTrimVal").textContent = state.jawStop;
     $("jawModeSelect").value = String(state.jawMode);
     if ($("chkIrSensors")) $("chkIrSensors").checked = Boolean(cfg.ir_enabled);
+    if ($("chkBuzzer")) $("chkBuzzer").checked = Boolean(cfg.buzzer_enabled);
     if (cfg.playback_speed) $("playSpeed").value = String(cfg.playback_speed);
 
     buildServoCards();
     drawArm();
     setupArmCanvasDrag();
+    if (cfg.active_dataset) {
+      applyDatasetPayload({ ok: true, ...cfg.active_dataset });
+    }
     await refreshPorts();
 
     $("btnRefreshPorts").addEventListener("click", refreshPorts);
@@ -762,6 +767,11 @@
     if ($("chkIrSensors")) {
       $("chkIrSensors").addEventListener("change", (e) => {
         api("/api/action", { json: { action: e.target.checked ? "ir_on" : "ir_off" } });
+      });
+    }
+    if ($("chkBuzzer")) {
+      $("chkBuzzer").addEventListener("change", (e) => {
+        api("/api/action", { json: { action: e.target.checked ? "buzzer_on" : "buzzer_off" } });
       });
     }
 
