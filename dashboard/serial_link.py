@@ -332,10 +332,8 @@ class ArmLink:
                     ports = [p["device"] for p in all_ports if p["kind"] == "serial"]
                     if self.port in ports:
                         self.connect(self.port)
-                    elif stm:
+                    elif self.port is None and stm:
                         self.connect(stm[0])
-                    elif self.port is None and ports:
-                        self.connect(ports[0])
 
     def status(self):
         return {
