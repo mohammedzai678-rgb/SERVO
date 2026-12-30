@@ -70,8 +70,9 @@ def _parse_tcp_target(target: str) -> tuple[str, int] | None:
 
 
 class ArmLink:
-    def __init__(self, log):
+    def __init__(self, log, on_connect=None):
         self._log = log
+        self.on_connect = on_connect
         self._io = None
         self._wlock = threading.Lock()
         self.port: str | None = None
@@ -161,6 +162,11 @@ class ArmLink:
             self._pose_sent = None
             self._log(f"Connected wirelessly to ESP32 @ {host}:{tcp_port}", "ok")
             self.send("?")
+            if self.on_connect:
+                try:
+                    self.on_connect()
+                except Exception:
+                    pass
             return True
 
         try:
@@ -178,6 +184,11 @@ class ArmLink:
         self._single_sent = None
         self._log(f"Connected to {target} @ {BAUDRATE}", "ok")
         self.send("?")
+        if self.on_connect:
+            try:
+                self.on_connect()
+            except Exception:
+                pass
         return True
 
     def disconnect(self, keep_wanted: bool = False):
@@ -316,9 +327,15 @@ class ArmLink:
                 if self.port and _parse_tcp_target(self.port) is not None:
                     self.connect(self.port)
                 else:
-                    ports = [p["device"] for p in self.list_ports() if p["kind"] == "serial"]
-                    if self.port in ports or (self.port is None and ports):
+                    all_ports = self.list_ports()
+                    stm = [p["device"] for p in all_ports if p.get("stm32")]
+                    ports = [p["device"] for p in all_ports if p["kind"] == "serial"]
+                    if self.port in ports:
                         self.connect(self.port)
+                    elif stm:
+                        self.connect(stm[0])
+                    elif self.port is None and ports:
+                        self.connect(ports[0])
 
     def status(self):
         return {

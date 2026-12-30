@@ -80,8 +80,14 @@ class _EventLog:
             return [e for e in self._buf if e["id"] > last_id]
 
 
+def _sync_mcu_flags():
+    if link.connected:
+        link.send("I1" if ws.ir_enabled else "I0", quiet=True)
+        link.send("BZ1" if ws.buzzer_enabled else "BZ0", quiet=True)
+
+
 elog = _EventLog()
-link = ArmLink(elog.add)
+link = ArmLink(elog.add, on_connect=_sync_mcu_flags)
 player = Player(link, elog.add)
 
 
@@ -198,11 +204,8 @@ def api_connect():
     port = (body.get("port") or "").strip() or None
     ws._last_sent_speed = None
     ok = link.connect(port)
-    if ok:
-        link.send("I1" if ws.ir_enabled else "I0", quiet=True)
-        link.send("BZ1" if ws.buzzer_enabled else "BZ0", quiet=True)
-        if link.reported and len(link.reported) == 4:
-            player.set_manual_pose([_clamp_angle(i, link.reported[i]) for i in range(4)])
+    if ok and link.reported and len(link.reported) == 4:
+        player.set_manual_pose([_clamp_angle(i, link.reported[i]) for i in range(4)])
     return jsonify({"ok": ok, "link": link.status()})
 
 
@@ -693,11 +696,14 @@ def main():
         ok = link.connect(args.connect)
     else:
         stm_ports = [p["device"] for p in link.list_ports() if p.get("stm32")]
-        ok = link.connect(stm_ports[0]) if stm_ports else False
+        if stm_ports:
+            ok = link.connect(stm_ports[0])
+        else:
+            link.want_connected = True
+            ok = False
+            elog.add("Waiting for STM32 USB hot-plug (auto-connect armed; running simulation meanwhile)", "info")
 
     if ok:
-        link.send("I1" if ws.ir_enabled else "I0", quiet=True)
-        link.send("BZ1" if ws.buzzer_enabled else "BZ0", quiet=True)
         elog.add(
             f"IR sensors {'ENABLED (I1)' if ws.ir_enabled else 'MUTED (I0)'} | "
             f"Buzzer D7 {'ENABLED (BZ1)' if ws.buzzer_enabled else 'SILENCED (BZ0 High-Z)'}",
